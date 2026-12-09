@@ -3915,6 +3915,9 @@
       --text-positive: var(--liquify-accent) !important;
       --essential-positive: var(--liquify-accent) !important;
     }
+    :is(.progress-bar, .f42lbbUT05gjuREF86Hw) {
+      --is-active-fg-color: var(--liquify-accent) !important;
+    }
     .encore-bright-accent-set {
       --background-base: var(--liquify-accent) !important;
       --background-highlight: color-mix(in srgb, var(--liquify-accent), white 12%) !important;
@@ -11307,14 +11310,24 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     { selector: ".main-entityHeader-container" },
     { selector: ".main-actionBar-ActionBar" },
     { selector: ".main-trackList-trackListHeader" },
-    { selector: ".search-searchCategory-carouselButton" },
     { selector: ".F8ysIAxyph0ZFOf51Aea" },
     { selector: ".main-home-filterChipsSection" },
     { selector: ".liquifySettingsPanel", blur: 5, brightness: 0.8 },
     { selector: ".liquifySelectMenu", brightness: 0.8 },
     { selector: ".liquifySectionNavScrollBtn" },
     { selector: ".main-gridContainer-homepageContent > section" },
-    { selector: ".main-shelf-shelf" }
+    { selector: ".main-shelf-shelf" },
+    { selector: "#liquify-next-song-card", blur: 5 },
+    { selector: ".Kxn4m_BkzsLT3UCqj50Y", blur: 5, brightness: 0.8 },
+    { selector: ".mtbEdxr7a5xkrPujQt24", blur: 5, brightness: 0.8, before: true },
+    { selector: ".yp9K_GG6MgsoxKPtPMPE, .w3ZKsZqmWIEYbad3RN9N", blur: 5, brightness: 0.8, before: true },
+    { selector: ".AN_Jg5L5weM0cDia6BJV" },
+    { selector: ".b6DihOCSnT4Ac0oUxL43" },
+    { selector: ".WLAk85ZDVJOveF8S8x2S" },
+    { selector: ".hyx5YFpEioNNx7WSUJog" },
+    { selector: ".YH4IQI_NEKM1UEiOOfBi" },
+    { selector: ".qLRCOUHINaVfhHXdVtNi" },
+    { selector: "._dSZi9FspmLr7uYOFgbw, .ZtJJZN4FTrmJXqmPQIxg" }
   ];
   function start() {
     installLyricsMounts();
