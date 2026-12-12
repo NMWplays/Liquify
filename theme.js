@@ -1,4 +1,3 @@
-"use strict";
 (() => {
   // src/glassSurface.ts
   var SVG_NS = "http://www.w3.org/2000/svg";
@@ -80,7 +79,7 @@
       const filterId = lensFilterId(lens);
       lenses.set(filterId, lens);
       const bright = target.brightness != null ? ` brightness(${target.brightness})` : "";
-      const blur = target.blur != null ? `${target.blur}px` : "var(--liquify-glass-blur, 2px)";
+      const blur = typeof target.blur === "number" ? `${target.blur}px` : target.blur ?? "var(--liquify-glass-blur, 2px)";
       const glass = `url(#${filterId}) blur(${blur})${bright}`;
       const key = `${before}|${glass}`;
       let group = groups.get(key);
@@ -92,6 +91,8 @@
     }
     let glassCss = "";
     let perfCss = "";
+    const isolated = [...groups.values()].filter((group) => group.before).flatMap((group) => group.selectors.map((s2) => s2.slice(0, -"::before".length)));
+    if (isolated.length) glassCss += `${isolated.join(",")}{isolation:isolate;}`;
     for (const group of groups.values()) {
       const layer = group.before ? BEFORE_LAYER : "";
       glassCss += `${group.selectors.join(",")}{${layer}backdrop-filter:${group.glass};}`;
@@ -129,12 +130,12 @@
   }
   function buildFilterHost(lenses) {
     document.getElementById(FILTER_HOST_ID)?.remove();
-    const host = svgElement("svg", { id: FILTER_HOST_ID, width: "0", height: "0", "aria-hidden": "true" });
+    const host3 = svgElement("svg", { id: FILTER_HOST_ID, width: "0", height: "0", "aria-hidden": "true" });
     const defs = svgElement("defs", {});
     const map = displacementMap();
     for (const [id, lens] of lenses) defs.appendChild(buildFilter(id, lens, map));
-    host.appendChild(defs);
-    document.body.appendChild(host);
+    host3.appendChild(defs);
+    document.body.appendChild(host3);
   }
   function buildFilter(id, lens, map) {
     const filter = svgElement("filter", {
@@ -193,725 +194,508 @@
     return `data:image/svg+xml,${encodeURIComponent(svg2)}`;
   }
 
-  // node_modules/@kawarp/core/dist/index.js
-  var BLUR_SIZE = 128;
-  var VERTEX_SHADER = `
-  attribute vec2 a_position;
-  attribute vec2 a_texCoord;
-  varying vec2 v_texCoord;
-  void main() {
-    gl_Position = vec4(a_position, 0.0, 1.0);
-    v_texCoord = a_texCoord;
+  // inline-worker:src/kawarp/kawarpWorker.ts
+  var kawarpWorker_default = '"use strict";(()=>{var h=`\n  attribute vec2 a_position;\n  attribute vec2 a_texCoord;\n  varying vec2 v_texCoord;\n  void main() {\n    gl_Position = vec4(a_position, 0.0, 1.0);\n    v_texCoord = a_texCoord;\n  }\n`,v=`\n  precision highp float;\n  uniform sampler2D u_texture;\n  uniform vec2 u_resolution;\n  uniform float u_offset;\n  varying vec2 v_texCoord;\n\n  void main() {\n    highp vec2 texelSize = 1.0 / u_resolution;\n    highp vec4 color = vec4(0.0);\n\n    color += texture2D(u_texture, v_texCoord + vec2(-u_offset, -u_offset) * texelSize);\n    color += texture2D(u_texture, v_texCoord + vec2(u_offset, -u_offset) * texelSize);\n    color += texture2D(u_texture, v_texCoord + vec2(-u_offset, u_offset) * texelSize);\n    color += texture2D(u_texture, v_texCoord + vec2(u_offset, u_offset) * texelSize);\n\n    gl_FragColor = color * 0.25;\n  }\n`,T=`\n  precision highp float;\n  uniform sampler2D u_texture1;\n  uniform sampler2D u_texture2;\n  uniform float u_blend;\n  varying vec2 v_texCoord;\n\n  void main() {\n    vec4 color1 = texture2D(u_texture1, v_texCoord);\n    vec4 color2 = texture2D(u_texture2, v_texCoord);\n    gl_FragColor = mix(color1, color2, u_blend);\n  }\n`,F=`\n  precision highp float;\n  uniform sampler2D u_texture;\n  uniform vec3 u_tintColor;\n  uniform float u_tintIntensity;\n  varying vec2 v_texCoord;\n\n  void main() {\n    vec4 color = texture2D(u_texture, v_texCoord);\n    float luma = dot(color.rgb, vec3(0.299, 0.587, 0.114));\n\n    // darkMask: 1.0 for black, 0.0 for luma >= 0.5\n    float darkMask = 1.0 - smoothstep(0.0, 0.5, luma);\n\n    // Blend dark areas toward tint color\n    color.rgb = mix(color.rgb, u_tintColor, darkMask * u_tintIntensity);\n\n    gl_FragColor = color;\n  }\n`,w=`\n  precision highp float;\n  uniform sampler2D u_texture;\n  uniform float u_time;\n  uniform float u_intensity;\n  varying vec2 v_texCoord;\n\n  vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }\n  vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }\n  vec3 permute(vec3 x) { return mod289(((x*34.0)+1.0)*x); }\n\n  float snoise(vec2 v) {\n    const vec4 C = vec4(0.211324865405187, 0.366025403784439,\n                        -0.577350269189626, 0.024390243902439);\n    vec2 i  = floor(v + dot(v, C.yy));\n    vec2 x0 = v - i + dot(i, C.xx);\n    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);\n    vec4 x12 = x0.xyxy + C.xxzz;\n    x12.xy -= i1;\n    i = mod289(i);\n    vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));\n    vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);\n    m = m*m; m = m*m;\n    vec3 x = 2.0 * fract(p * C.www) - 1.0;\n    vec3 h = abs(x) - 0.5;\n    vec3 ox = floor(x + 0.5);\n    vec3 a0 = x - ox;\n    m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);\n    vec3 g;\n    g.x = a0.x * x0.x + h.x * x0.y;\n    g.yz = a0.yz * x12.xz + h.yz * x12.yw;\n    return 130.0 * dot(m, g);\n  }\n\n  void main() {\n    vec2 uv = v_texCoord;\n    float t = u_time * 0.05;\n\n    vec2 center = uv - 0.5;\n    float centerWeight = 1.0 - smoothstep(0.0, 0.7, length(center));\n\n    // Large-scale movement (slow, big blobs)\n    float n1 = snoise(uv * 0.35 + vec2(t, t * 0.7));\n    float n2 = snoise(uv * 0.35 + vec2(-t * 0.8, t * 0.5) + vec2(50.0, 50.0));\n\n    // Medium-scale detail (adds organic movement)\n    float n3 = snoise(uv * 0.9 + vec2(t * 1.2, -t) + vec2(100.0, 0.0));\n    float n4 = snoise(uv * 0.9 + vec2(-t, t * 1.1) + vec2(0.0, 100.0));\n\n    // Combine two octaves\n    vec2 warp = vec2(\n      n1 * 0.65 + n3 * 0.35,\n      n2 * 0.65 + n4 * 0.35\n    ) * centerWeight;\n\n    vec2 warpedUV = uv + warp * u_intensity;\n    warpedUV = clamp(warpedUV, 0.0, 1.0);\n\n    gl_FragColor = texture2D(u_texture, warpedUV);\n  }\n`,A=`\n  precision highp float;\n  uniform sampler2D u_texture;\n  uniform float u_saturation;\n  uniform float u_dithering;\n  uniform float u_time;\n  uniform float u_scale;\n  uniform vec2 u_resolution;\n  varying vec2 v_texCoord;\n\n  highp float hash(highp vec3 p) {\n    p = fract(p * 0.1031);\n    p += dot(p, p.zyx + 31.32);\n    return fract((p.x + p.y) * p.z);\n  }\n\n  void main() {\n    vec2 uv = (v_texCoord - 0.5) / u_scale + 0.5;\n    uv = clamp(uv, 0.0, 1.0);\n\n    vec4 color = texture2D(u_texture, uv);\n\n    vec2 center = v_texCoord - 0.5;\n    float vignette = 1.0 - dot(center, center) * 0.3;\n    color.rgb *= vignette;\n\n    float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));\n    color.rgb = mix(vec3(gray), color.rgb, u_saturation);\n\n    highp vec2 pixelPos = floor(v_texCoord * u_resolution);\n    highp float noise = hash(vec3(pixelPos, floor(u_time * 60.0)));\n    color.rgb += (noise - 0.5) * u_dithering;\n\n    gl_FragColor = color;\n  }\n`,f=class{canvas;gl;halfFloatExt=null;halfFloatLinearExt=null;blurProgram;blendProgram;tintProgram;warpProgram;outputProgram;positionBuffer;texCoordBuffer;sourceTexture;blurFBO1;blurFBO2;currentAlbumFBO;nextAlbumFBO;warpFBO;animationId=null;lastFrameTime=0;accumulatedTime=0;isPlaying=!1;isTransitioning=!1;transitionStartTime=0;_transitionDuration;_warpIntensity;_blurPasses;_animationSpeed;_targetAnimationSpeed;_saturation;_tintColor;_tintIntensity;_dithering;_scale;hasImage=!1;attribs;uniforms;constructor(t,r={}){this.canvas=t;let e=t.getContext("webgl",{preserveDrawingBuffer:!0});if(!e)throw new Error("WebGL not supported");this.gl=e,this.halfFloatExt=e.getExtension("OES_texture_half_float"),this.halfFloatLinearExt=e.getExtension("OES_texture_half_float_linear"),this._warpIntensity=r.warpIntensity??1,this._blurPasses=r.blurPasses??8,this._animationSpeed=r.animationSpeed??1,this._targetAnimationSpeed=this._animationSpeed,this._transitionDuration=r.transitionDuration??1e3,this._saturation=r.saturation??1.5,this._tintColor=r.tintColor??[.157,.157,.235],this._tintIntensity=r.tintIntensity??.15,this._dithering=r.dithering??.008,this._scale=r.scale??1,this.blurProgram=this.createProgram(h,v),this.blendProgram=this.createProgram(h,T),this.tintProgram=this.createProgram(h,F),this.warpProgram=this.createProgram(h,w),this.outputProgram=this.createProgram(h,A),this.attribs={position:e.getAttribLocation(this.blurProgram,"a_position"),texCoord:e.getAttribLocation(this.blurProgram,"a_texCoord")},this.uniforms={blur:{resolution:e.getUniformLocation(this.blurProgram,"u_resolution"),texture:e.getUniformLocation(this.blurProgram,"u_texture"),offset:e.getUniformLocation(this.blurProgram,"u_offset")},blend:{texture1:e.getUniformLocation(this.blendProgram,"u_texture1"),texture2:e.getUniformLocation(this.blendProgram,"u_texture2"),blend:e.getUniformLocation(this.blendProgram,"u_blend")},warp:{texture:e.getUniformLocation(this.warpProgram,"u_texture"),time:e.getUniformLocation(this.warpProgram,"u_time"),intensity:e.getUniformLocation(this.warpProgram,"u_intensity")},tint:{texture:e.getUniformLocation(this.tintProgram,"u_texture"),tintColor:e.getUniformLocation(this.tintProgram,"u_tintColor"),tintIntensity:e.getUniformLocation(this.tintProgram,"u_tintIntensity")},output:{texture:e.getUniformLocation(this.outputProgram,"u_texture"),saturation:e.getUniformLocation(this.outputProgram,"u_saturation"),dithering:e.getUniformLocation(this.outputProgram,"u_dithering"),time:e.getUniformLocation(this.outputProgram,"u_time"),scale:e.getUniformLocation(this.outputProgram,"u_scale"),resolution:e.getUniformLocation(this.outputProgram,"u_resolution")}},this.positionBuffer=this.createBuffer(new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1])),this.texCoordBuffer=this.createBuffer(new Float32Array([0,0,1,0,0,1,0,1,1,0,1,1])),this.sourceTexture=this.createTexture(),this.blurFBO1=this.createFramebuffer(128,128,!0),this.blurFBO2=this.createFramebuffer(128,128,!0),this.currentAlbumFBO=this.createFramebuffer(128,128,!0),this.nextAlbumFBO=this.createFramebuffer(128,128,!0),this.warpFBO=this.createFramebuffer(1,1,!0),this.resize()}get warpIntensity(){return this._warpIntensity}set warpIntensity(t){this._warpIntensity=Math.max(0,Math.min(1,t))}get blurPasses(){return this._blurPasses}set blurPasses(t){let r=Math.max(1,Math.min(40,Math.floor(t)));r!==this._blurPasses&&(this._blurPasses=r,this.hasImage&&this.reblurCurrentImage())}get animationSpeed(){return this._targetAnimationSpeed}set animationSpeed(t){this._targetAnimationSpeed=Math.max(.1,Math.min(5,t))}get transitionDuration(){return this._transitionDuration}set transitionDuration(t){this._transitionDuration=Math.max(0,Math.min(5e3,t))}get saturation(){return this._saturation}set saturation(t){this._saturation=Math.max(0,Math.min(3,t))}get tintColor(){return this._tintColor}set tintColor(t){let r=t.map(i=>Math.max(0,Math.min(1,i)));r.some((i,a)=>i!==this._tintColor[a])&&(this._tintColor=r,this.hasImage&&this.reblurCurrentImage())}get tintIntensity(){return this._tintIntensity}set tintIntensity(t){let r=Math.max(0,Math.min(1,t));r!==this._tintIntensity&&(this._tintIntensity=r,this.hasImage&&this.reblurCurrentImage())}get dithering(){return this._dithering}set dithering(t){this._dithering=Math.max(0,Math.min(.1,t))}get scale(){return this._scale}set scale(t){this._scale=Math.max(.01,Math.min(4,t))}setOptions(t){t.warpIntensity!==void 0&&(this.warpIntensity=t.warpIntensity),t.blurPasses!==void 0&&(this.blurPasses=t.blurPasses),t.animationSpeed!==void 0&&(this.animationSpeed=t.animationSpeed),t.transitionDuration!==void 0&&(this.transitionDuration=t.transitionDuration),t.saturation!==void 0&&(this.saturation=t.saturation),t.tintColor!==void 0&&(this.tintColor=t.tintColor),t.tintIntensity!==void 0&&(this.tintIntensity=t.tintIntensity),t.dithering!==void 0&&(this.dithering=t.dithering),t.scale!==void 0&&(this.scale=t.scale)}getOptions(){return{warpIntensity:this._warpIntensity,blurPasses:this._blurPasses,animationSpeed:this._targetAnimationSpeed,transitionDuration:this._transitionDuration,saturation:this._saturation,tintColor:this._tintColor,tintIntensity:this._tintIntensity,dithering:this._dithering,scale:this._scale}}loadImage(t){return new Promise((r,e)=>{let i=new Image;i.crossOrigin="anonymous",i.onload=()=>{this.gl.bindTexture(this.gl.TEXTURE_2D,this.sourceTexture),this.gl.texImage2D(this.gl.TEXTURE_2D,0,this.gl.RGBA,this.gl.RGBA,this.gl.UNSIGNED_BYTE,i),this.processNewImage(),r()},i.onerror=()=>e(new Error(`Failed to load image: ${t}`)),i.src=t})}loadImageElement(t){this.gl.bindTexture(this.gl.TEXTURE_2D,this.sourceTexture),this.gl.texImage2D(this.gl.TEXTURE_2D,0,this.gl.RGBA,this.gl.RGBA,this.gl.UNSIGNED_BYTE,t),this.processNewImage()}loadImageData(t,r,e){this.gl.bindTexture(this.gl.TEXTURE_2D,this.sourceTexture),this.gl.texImage2D(this.gl.TEXTURE_2D,0,this.gl.RGBA,r,e,0,this.gl.RGBA,this.gl.UNSIGNED_BYTE,t instanceof Uint8ClampedArray?new Uint8Array(t.buffer):t),this.processNewImage()}loadFromImageData(t){this.loadImageData(t.data,t.width,t.height)}async loadBlob(t){let r=await createImageBitmap(t);this.loadImageElement(r),r.close()}loadBase64(t){let r=t.startsWith("data:")?t:`data:image/png;base64,${t}`;return this.loadImage(r)}async loadArrayBuffer(t,r="image/png"){let e=new Blob([t],{type:r});return this.loadBlob(e)}loadGradient(t,r=135){let i=document.createElement("canvas");i.width=512,i.height=512;let a=i.getContext("2d");if(!a)return;let o=r*Math.PI/180,s=512/2-Math.cos(o)*512,u=512/2-Math.sin(o)*512,x=512/2+Math.cos(o)*512,p=512/2+Math.sin(o)*512,g=a.createLinearGradient(s,u,x,p);t.forEach((b,E)=>{g.addColorStop(E/(t.length-1),b)}),a.fillStyle=g,a.fillRect(0,0,512,512),this.loadImageElement(i)}processNewImage(){[this.currentAlbumFBO,this.nextAlbumFBO]=[this.nextAlbumFBO,this.currentAlbumFBO],this.blurSourceInto(this.nextAlbumFBO),this.hasImage=!0,this.isTransitioning=!0,this.transitionStartTime=performance.now()}reblurCurrentImage(){this.blurSourceInto(this.nextAlbumFBO)}blurSourceInto(t){let r=this.gl;r.useProgram(this.tintProgram),this.setupAttributes(),r.bindFramebuffer(r.FRAMEBUFFER,this.blurFBO1.framebuffer),r.viewport(0,0,128,128),r.activeTexture(r.TEXTURE0),r.bindTexture(r.TEXTURE_2D,this.sourceTexture),r.uniform1i(this.uniforms.tint.texture,0),r.uniform3fv(this.uniforms.tint.tintColor,this._tintColor),r.uniform1f(this.uniforms.tint.tintIntensity,this._tintIntensity),r.drawArrays(r.TRIANGLES,0,6),r.useProgram(this.blurProgram),this.setupAttributes(),r.uniform2f(this.uniforms.blur.resolution,128,128),r.uniform1i(this.uniforms.blur.texture,0);let e=this.blurFBO1,i=this.blurFBO2;for(let a=0;a<this._blurPasses;a++)r.bindFramebuffer(r.FRAMEBUFFER,i.framebuffer),r.viewport(0,0,128,128),r.bindTexture(r.TEXTURE_2D,e.texture),r.uniform1f(this.uniforms.blur.offset,a+.5),r.drawArrays(r.TRIANGLES,0,6),[e,i]=[i,e];r.bindFramebuffer(r.FRAMEBUFFER,t.framebuffer),r.viewport(0,0,128,128),r.bindTexture(r.TEXTURE_2D,e.texture),r.uniform1f(this.uniforms.blur.offset,0),r.drawArrays(r.TRIANGLES,0,6)}resize(){let t=this.canvas.width,r=this.canvas.height;this.warpFBO&&this.deleteFramebuffer(this.warpFBO),this.warpFBO=this.createFramebuffer(t,r,!0)}start(){this.isPlaying||(this.isPlaying=!0,this.lastFrameTime=performance.now(),requestAnimationFrame(this.renderLoop))}stop(){this.isPlaying=!1,this.animationId!==null&&(cancelAnimationFrame(this.animationId),this.animationId=null)}renderFrame(t){let r=performance.now();if(t!==void 0)this.render(t,r);else{let e=(r-this.lastFrameTime)/1e3;this.lastFrameTime=r,this._animationSpeed+=(this._targetAnimationSpeed-this._animationSpeed)*.05,this.accumulatedTime+=e*this._animationSpeed,this.render(this.accumulatedTime,r)}}dispose(){this.stop();let t=this.gl;t.deleteProgram(this.blurProgram),t.deleteProgram(this.blendProgram),t.deleteProgram(this.tintProgram),t.deleteProgram(this.warpProgram),t.deleteProgram(this.outputProgram),t.deleteBuffer(this.positionBuffer),t.deleteBuffer(this.texCoordBuffer),t.deleteTexture(this.sourceTexture),this.deleteFramebuffer(this.blurFBO1),this.deleteFramebuffer(this.blurFBO2),this.deleteFramebuffer(this.currentAlbumFBO),this.deleteFramebuffer(this.nextAlbumFBO),this.deleteFramebuffer(this.warpFBO)}renderLoop=t=>{if(!this.isPlaying)return;let r=(t-this.lastFrameTime)/1e3;this.lastFrameTime=t,this._animationSpeed+=(this._targetAnimationSpeed-this._animationSpeed)*.05,this.accumulatedTime+=r*this._animationSpeed,this.render(this.accumulatedTime,t),this.animationId=requestAnimationFrame(this.renderLoop)};render(t,r=performance.now()){let e=this.gl,i=this.canvas.width,a=this.canvas.height,o=1;if(this.isTransitioning){let u=r-this.transitionStartTime;o=Math.min(1,u/this._transitionDuration),o>=1&&(this.isTransitioning=!1)}let s;this.isTransitioning&&o<1?(e.useProgram(this.blendProgram),this.setupAttributes(),e.bindFramebuffer(e.FRAMEBUFFER,this.blurFBO1.framebuffer),e.viewport(0,0,128,128),e.activeTexture(e.TEXTURE0),e.bindTexture(e.TEXTURE_2D,this.currentAlbumFBO.texture),e.uniform1i(this.uniforms.blend.texture1,0),e.activeTexture(e.TEXTURE1),e.bindTexture(e.TEXTURE_2D,this.nextAlbumFBO.texture),e.uniform1i(this.uniforms.blend.texture2,1),e.uniform1f(this.uniforms.blend.blend,o),e.drawArrays(e.TRIANGLES,0,6),s=this.blurFBO1.texture,e.useProgram(this.warpProgram),this.setupAttributes(),e.bindFramebuffer(e.FRAMEBUFFER,this.warpFBO.framebuffer),e.viewport(0,0,i,a),e.activeTexture(e.TEXTURE0),e.bindTexture(e.TEXTURE_2D,s),e.uniform1i(this.uniforms.warp.texture,0),e.uniform1f(this.uniforms.warp.time,t),e.uniform1f(this.uniforms.warp.intensity,this._warpIntensity),e.drawArrays(e.TRIANGLES,0,6),e.useProgram(this.outputProgram),this.setupAttributes(),e.bindFramebuffer(e.FRAMEBUFFER,null),e.viewport(0,0,i,a),e.bindTexture(e.TEXTURE_2D,this.warpFBO.texture),e.uniform1i(this.uniforms.output.texture,0),e.uniform1f(this.uniforms.output.saturation,this._saturation),e.uniform1f(this.uniforms.output.dithering,this._dithering),e.uniform1f(this.uniforms.output.time,t),e.uniform1f(this.uniforms.output.scale,this._scale),e.uniform2f(this.uniforms.output.resolution,i,a),e.drawArrays(e.TRIANGLES,0,6)):(e.useProgram(this.warpProgram),this.setupAttributes(),e.bindFramebuffer(e.FRAMEBUFFER,this.warpFBO.framebuffer),e.viewport(0,0,i,a),e.activeTexture(e.TEXTURE0),e.bindTexture(e.TEXTURE_2D,this.nextAlbumFBO.texture),e.uniform1i(this.uniforms.warp.texture,0),e.uniform1f(this.uniforms.warp.time,t),e.uniform1f(this.uniforms.warp.intensity,this._warpIntensity),e.drawArrays(e.TRIANGLES,0,6),e.useProgram(this.outputProgram),this.setupAttributes(),e.bindFramebuffer(e.FRAMEBUFFER,null),e.viewport(0,0,i,a),e.bindTexture(e.TEXTURE_2D,this.warpFBO.texture),e.uniform1i(this.uniforms.output.texture,0),e.uniform1f(this.uniforms.output.saturation,this._saturation),e.uniform1f(this.uniforms.output.dithering,this._dithering),e.uniform1f(this.uniforms.output.time,t),e.uniform1f(this.uniforms.output.scale,this._scale),e.uniform2f(this.uniforms.output.resolution,i,a),e.drawArrays(e.TRIANGLES,0,6))}setupAttributes(){let t=this.gl;t.bindBuffer(t.ARRAY_BUFFER,this.positionBuffer),t.enableVertexAttribArray(this.attribs.position),t.vertexAttribPointer(this.attribs.position,2,t.FLOAT,!1,0,0),t.bindBuffer(t.ARRAY_BUFFER,this.texCoordBuffer),t.enableVertexAttribArray(this.attribs.texCoord),t.vertexAttribPointer(this.attribs.texCoord,2,t.FLOAT,!1,0,0)}createShader(t,r){let e=this.gl,i=e.createShader(t);if(!i)throw new Error("Failed to create shader");if(e.shaderSource(i,r),e.compileShader(i),!e.getShaderParameter(i,e.COMPILE_STATUS)){let a=e.getShaderInfoLog(i);throw e.deleteShader(i),new Error(`Shader compile error: ${a}`)}return i}createProgram(t,r){let e=this.gl,i=this.createShader(e.VERTEX_SHADER,t),a=this.createShader(e.FRAGMENT_SHADER,r),o=e.createProgram();if(!o)throw new Error("Failed to create program");if(e.attachShader(o,i),e.attachShader(o,a),e.linkProgram(o),!e.getProgramParameter(o,e.LINK_STATUS)){let s=e.getProgramInfoLog(o);throw e.deleteProgram(o),new Error(`Program link error: ${s}`)}return e.deleteShader(i),e.deleteShader(a),o}createBuffer(t){let r=this.gl,e=r.createBuffer();if(!e)throw new Error("Failed to create buffer");return r.bindBuffer(r.ARRAY_BUFFER,e),r.bufferData(r.ARRAY_BUFFER,t,r.STATIC_DRAW),e}createTexture(){let t=this.gl,r=t.createTexture();if(!r)throw new Error("Failed to create texture");return t.bindTexture(t.TEXTURE_2D,r),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_WRAP_S,t.CLAMP_TO_EDGE),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_WRAP_T,t.CLAMP_TO_EDGE),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_MIN_FILTER,t.LINEAR),t.texParameteri(t.TEXTURE_2D,t.TEXTURE_MAG_FILTER,t.LINEAR),r}createFramebuffer(t,r,e=!1){let i=this.gl,a=this.createTexture(),s=e&&this.halfFloatExt&&this.halfFloatLinearExt?this.halfFloatExt.HALF_FLOAT_OES:i.UNSIGNED_BYTE;i.texImage2D(i.TEXTURE_2D,0,i.RGBA,t,r,0,i.RGBA,s,null);let u=i.createFramebuffer();if(!u)throw new Error("Failed to create framebuffer");return i.bindFramebuffer(i.FRAMEBUFFER,u),i.framebufferTexture2D(i.FRAMEBUFFER,i.COLOR_ATTACHMENT0,i.TEXTURE_2D,a,0),{framebuffer:u,texture:a}}deleteFramebuffer(t){this.gl.deleteFramebuffer(t.framebuffer),this.gl.deleteTexture(t.texture)}};var R=60,y=250,d=new Map,l=new Map,c=0;function m(n){try{n.renderer.renderFrame(n.group.clock)}catch{}}function _(n){c=0;let t=[...l.values()].filter(e=>e.playing);if(!t.length)return;c=requestAnimationFrame(_);let r=new Set;for(let e of t){let i=e.group;if(r.has(i))continue;let a=n-i.last;a<1e3/R-4||(i.last=n,i.clock+=Math.min(a,y)/1e3*i.speed,r.add(i))}for(let e of t)r.has(e.group)&&m(e)}function I(){c||(c=requestAnimationFrame(_))}self.onmessage=n=>{let t=n.data,r=l.get(t.id);switch(t.type){case"create":{let e=d.get(t.group);e||(e={clock:0,speed:t.options?.animationSpeed??1,last:0},d.set(t.group,e));try{l.set(t.id,{canvas:t.canvas,renderer:new f(t.canvas,t.options),group:e,playing:!1})}catch(i){self.postMessage({type:"failed",id:t.id,error:String(i)})}break}case"options":if(!r)break;r.renderer.setOptions(t.options),typeof t.options?.animationSpeed=="number"&&(r.group.speed=t.options.animationSpeed),r.playing||m(r);break;case"size":if(!r)break;r.canvas.width=t.width,r.canvas.height=t.height,r.renderer.resize(),m(r);break;case"image":if(!r){t.bitmap?.close?.();break}r.renderer.loadImageElement(t.bitmap),t.bitmap.close(),r.playing||m(r),t.seq&&self.postMessage({type:"loaded",id:t.id,seq:t.seq});break;case"play":if(!r||r.playing===t.on)break;r.playing=t.on,t.on&&([...l.values()].some(e=>e!==r&&e.playing&&e.group===r.group)||(r.group.last=performance.now()),I());break;case"render":r&&m(r);break;case"dispose":if(!r)break;l.delete(t.id);try{r.renderer.stop(),r.renderer.dispose()}catch{}r.canvas.getContext("webgl")?.getExtension("WEBGL_lose_context")?.loseContext();break}};})();\n';
+
+  // src/lifecycle/runtime.ts
+  function onStop(_fn) {
   }
-`;
-  var KAWASE_BLUR_SHADER = `
-  precision highp float;
-  uniform sampler2D u_texture;
-  uniform vec2 u_resolution;
-  uniform float u_offset;
-  varying vec2 v_texCoord;
-
-  void main() {
-    highp vec2 texelSize = 1.0 / u_resolution;
-    highp vec4 color = vec4(0.0);
-
-    color += texture2D(u_texture, v_texCoord + vec2(-u_offset, -u_offset) * texelSize);
-    color += texture2D(u_texture, v_texCoord + vec2(u_offset, -u_offset) * texelSize);
-    color += texture2D(u_texture, v_texCoord + vec2(-u_offset, u_offset) * texelSize);
-    color += texture2D(u_texture, v_texCoord + vec2(u_offset, u_offset) * texelSize);
-
-    gl_FragColor = color * 0.25;
+  function patch(obj, key, value) {
+    obj[key] = value;
   }
-`;
-  var BLEND_SHADER = `
-  precision highp float;
-  uniform sampler2D u_texture1;
-  uniform sampler2D u_texture2;
-  uniform float u_blend;
-  varying vec2 v_texCoord;
-
-  void main() {
-    vec4 color1 = texture2D(u_texture1, v_texCoord);
-    vec4 color2 = texture2D(u_texture2, v_texCoord);
-    gl_FragColor = mix(color1, color2, u_blend);
-  }
-`;
-  var TINT_SHADER = `
-  precision highp float;
-  uniform sampler2D u_texture;
-  uniform vec3 u_tintColor;
-  uniform float u_tintIntensity;
-  varying vec2 v_texCoord;
-
-  void main() {
-    vec4 color = texture2D(u_texture, v_texCoord);
-    float luma = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-
-    // darkMask: 1.0 for black, 0.0 for luma >= 0.5
-    float darkMask = 1.0 - smoothstep(0.0, 0.5, luma);
-
-    // Blend dark areas toward tint color
-    color.rgb = mix(color.rgb, u_tintColor, darkMask * u_tintIntensity);
-
-    gl_FragColor = color;
-  }
-`;
-  var DOMAIN_WARP_SHADER = `
-  precision highp float;
-  uniform sampler2D u_texture;
-  uniform float u_time;
-  uniform float u_intensity;
-  varying vec2 v_texCoord;
-
-  vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-  vec3 permute(vec3 x) { return mod289(((x*34.0)+1.0)*x); }
-
-  float snoise(vec2 v) {
-    const vec4 C = vec4(0.211324865405187, 0.366025403784439,
-                        -0.577350269189626, 0.024390243902439);
-    vec2 i  = floor(v + dot(v, C.yy));
-    vec2 x0 = v - i + dot(i, C.xx);
-    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-    vec4 x12 = x0.xyxy + C.xxzz;
-    x12.xy -= i1;
-    i = mod289(i);
-    vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
-    vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
-    m = m*m; m = m*m;
-    vec3 x = 2.0 * fract(p * C.www) - 1.0;
-    vec3 h = abs(x) - 0.5;
-    vec3 ox = floor(x + 0.5);
-    vec3 a0 = x - ox;
-    m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);
-    vec3 g;
-    g.x = a0.x * x0.x + h.x * x0.y;
-    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
-    return 130.0 * dot(m, g);
+  function patchDescriptor(obj, key, descriptor) {
+    Object.defineProperty(obj, key, descriptor);
   }
 
-  void main() {
-    vec2 uv = v_texCoord;
-    float t = u_time * 0.05;
-
-    vec2 center = uv - 0.5;
-    float centerWeight = 1.0 - smoothstep(0.0, 0.7, length(center));
-
-    // Large-scale movement (slow, big blobs)
-    float n1 = snoise(uv * 0.35 + vec2(t, t * 0.7));
-    float n2 = snoise(uv * 0.35 + vec2(-t * 0.8, t * 0.5) + vec2(50.0, 50.0));
-
-    // Medium-scale detail (adds organic movement)
-    float n3 = snoise(uv * 0.9 + vec2(t * 1.2, -t) + vec2(100.0, 0.0));
-    float n4 = snoise(uv * 0.9 + vec2(-t, t * 1.1) + vec2(0.0, 100.0));
-
-    // Combine two octaves
-    vec2 warp = vec2(
-      n1 * 0.65 + n3 * 0.35,
-      n2 * 0.65 + n4 * 0.35
-    ) * centerWeight;
-
-    vec2 warpedUV = uv + warp * u_intensity;
-    warpedUV = clamp(warpedUV, 0.0, 1.0);
-
-    gl_FragColor = texture2D(u_texture, warpedUV);
-  }
-`;
-  var OUTPUT_SHADER = `
-  precision highp float;
-  uniform sampler2D u_texture;
-  uniform float u_saturation;
-  uniform float u_dithering;
-  uniform float u_time;
-  uniform float u_scale;
-  uniform vec2 u_resolution;
-  varying vec2 v_texCoord;
-
-  highp float hash(highp vec3 p) {
-    p = fract(p * 0.1031);
-    p += dot(p, p.zyx + 31.32);
-    return fract((p.x + p.y) * p.z);
-  }
-
-  void main() {
-    vec2 uv = (v_texCoord - 0.5) / u_scale + 0.5;
-    uv = clamp(uv, 0.0, 1.0);
-
-    vec4 color = texture2D(u_texture, uv);
-
-    vec2 center = v_texCoord - 0.5;
-    float vignette = 1.0 - dot(center, center) * 0.3;
-    color.rgb *= vignette;
-
-    float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));
-    color.rgb = mix(vec3(gray), color.rgb, u_saturation);
-
-    highp vec2 pixelPos = floor(v_texCoord * u_resolution);
-    highp float noise = hash(vec3(pixelPos, floor(u_time * 60.0)));
-    color.rgb += (noise - 0.5) * u_dithering;
-
-    gl_FragColor = color;
-  }
-`;
-  var Kawarp = class {
-    canvas;
-    gl;
-    halfFloatExt = null;
-    halfFloatLinearExt = null;
-    // Shader programs
-    blurProgram;
-    blendProgram;
-    tintProgram;
-    warpProgram;
-    outputProgram;
-    // Buffers
-    positionBuffer;
-    texCoordBuffer;
-    // Source texture (original image)
-    sourceTexture;
-    // Small FBOs for blur (BLUR_SIZE x BLUR_SIZE)
-    blurFBO1;
-    blurFBO2;
-    // Album FBOs for crossfade (BLUR_SIZE x BLUR_SIZE)
-    currentAlbumFBO;
-    nextAlbumFBO;
-    // Full-res FBO for warp output
-    warpFBO;
-    // Animation state
-    animationId = null;
-    lastFrameTime = 0;
-    accumulatedTime = 0;
-    isPlaying = false;
-    // Transition state
-    isTransitioning = false;
-    transitionStartTime = 0;
-    _transitionDuration;
-    // Options
-    _warpIntensity;
-    _blurPasses;
-    _animationSpeed;
-    _targetAnimationSpeed;
-    _saturation;
-    _tintColor;
-    _tintIntensity;
-    _dithering;
-    _scale;
-    hasImage = false;
-    // Cached attribute locations
-    attribs;
-    // Cached uniform locations
-    uniforms;
-    constructor(canvas, options = {}) {
-      this.canvas = canvas;
-      const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true });
-      if (!gl)
-        throw new Error("WebGL not supported");
-      this.gl = gl;
-      this.halfFloatExt = gl.getExtension("OES_texture_half_float");
-      this.halfFloatLinearExt = gl.getExtension("OES_texture_half_float_linear");
-      this._warpIntensity = options.warpIntensity ?? 1;
-      this._blurPasses = options.blurPasses ?? 8;
-      this._animationSpeed = options.animationSpeed ?? 1;
-      this._targetAnimationSpeed = this._animationSpeed;
-      this._transitionDuration = options.transitionDuration ?? 1e3;
-      this._saturation = options.saturation ?? 1.5;
-      this._tintColor = options.tintColor ?? [0.157, 0.157, 0.235];
-      this._tintIntensity = options.tintIntensity ?? 0.15;
-      this._dithering = options.dithering ?? 8e-3;
-      this._scale = options.scale ?? 1;
-      this.blurProgram = this.createProgram(VERTEX_SHADER, KAWASE_BLUR_SHADER);
-      this.blendProgram = this.createProgram(VERTEX_SHADER, BLEND_SHADER);
-      this.tintProgram = this.createProgram(VERTEX_SHADER, TINT_SHADER);
-      this.warpProgram = this.createProgram(VERTEX_SHADER, DOMAIN_WARP_SHADER);
-      this.outputProgram = this.createProgram(VERTEX_SHADER, OUTPUT_SHADER);
-      this.attribs = {
-        position: gl.getAttribLocation(this.blurProgram, "a_position"),
-        texCoord: gl.getAttribLocation(this.blurProgram, "a_texCoord")
-      };
-      this.uniforms = {
-        blur: {
-          resolution: gl.getUniformLocation(this.blurProgram, "u_resolution"),
-          texture: gl.getUniformLocation(this.blurProgram, "u_texture"),
-          offset: gl.getUniformLocation(this.blurProgram, "u_offset")
-        },
-        blend: {
-          texture1: gl.getUniformLocation(this.blendProgram, "u_texture1"),
-          texture2: gl.getUniformLocation(this.blendProgram, "u_texture2"),
-          blend: gl.getUniformLocation(this.blendProgram, "u_blend")
-        },
-        warp: {
-          texture: gl.getUniformLocation(this.warpProgram, "u_texture"),
-          time: gl.getUniformLocation(this.warpProgram, "u_time"),
-          intensity: gl.getUniformLocation(this.warpProgram, "u_intensity")
-        },
-        tint: {
-          texture: gl.getUniformLocation(this.tintProgram, "u_texture"),
-          tintColor: gl.getUniformLocation(this.tintProgram, "u_tintColor"),
-          tintIntensity: gl.getUniformLocation(this.tintProgram, "u_tintIntensity")
-        },
-        output: {
-          texture: gl.getUniformLocation(this.outputProgram, "u_texture"),
-          saturation: gl.getUniformLocation(this.outputProgram, "u_saturation"),
-          dithering: gl.getUniformLocation(this.outputProgram, "u_dithering"),
-          time: gl.getUniformLocation(this.outputProgram, "u_time"),
-          scale: gl.getUniformLocation(this.outputProgram, "u_scale"),
-          resolution: gl.getUniformLocation(this.outputProgram, "u_resolution")
-        }
-      };
-      this.positionBuffer = this.createBuffer(new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]));
-      this.texCoordBuffer = this.createBuffer(new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]));
-      this.sourceTexture = this.createTexture();
-      this.blurFBO1 = this.createFramebuffer(BLUR_SIZE, BLUR_SIZE, true);
-      this.blurFBO2 = this.createFramebuffer(BLUR_SIZE, BLUR_SIZE, true);
-      this.currentAlbumFBO = this.createFramebuffer(BLUR_SIZE, BLUR_SIZE, true);
-      this.nextAlbumFBO = this.createFramebuffer(BLUR_SIZE, BLUR_SIZE, true);
-      this.warpFBO = this.createFramebuffer(1, 1, true);
-      this.resize();
-    }
-    // Getters and setters
-    get warpIntensity() {
-      return this._warpIntensity;
-    }
-    set warpIntensity(value) {
-      this._warpIntensity = Math.max(0, Math.min(1, value));
-    }
-    get blurPasses() {
-      return this._blurPasses;
-    }
-    set blurPasses(value) {
-      const newValue = Math.max(1, Math.min(40, Math.floor(value)));
-      if (newValue !== this._blurPasses) {
-        this._blurPasses = newValue;
-        if (this.hasImage) {
-          this.reblurCurrentImage();
-        }
+  // src/kawarp/workerKawarp.ts
+  var MAX_SOURCE_PX = 512;
+  var LOAD_TIMEOUT_MS = 2e3;
+  var worker = null;
+  var workerUrl = "";
+  var nextId = 0;
+  var nextSeq = 0;
+  var loads = /* @__PURE__ */ new Map();
+  var failures = /* @__PURE__ */ new Map();
+  function getWorker() {
+    if (worker) return worker;
+    workerUrl = URL.createObjectURL(new Blob([kawarpWorker_default], { type: "text/javascript" }));
+    worker = new Worker(workerUrl);
+    worker.onmessage = (event) => {
+      const msg = event.data;
+      if (msg.type === "loaded") {
+        loads.get(msg.seq)?.();
+        loads.delete(msg.seq);
+      } else if (msg.type === "failed") {
+        failures.get(msg.id)?.();
       }
+    };
+    onStop(() => {
+      worker?.terminate();
+      worker = null;
+      URL.revokeObjectURL(workerUrl);
+      for (const done of loads.values()) done();
+      loads.clear();
+    });
+    return worker;
+  }
+  function canUseWorkerKawarp() {
+    return typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" && typeof Worker === "function";
+  }
+  var WorkerKawarp = class {
+    constructor(canvas2, options, group, onFail) {
+      this.id = ++nextId;
+      this.width = 0;
+      this.height = 0;
+      this.framePending = false;
+      this.disposed = false;
+      const offscreen = canvas2.transferControlToOffscreen();
+      if (onFail) failures.set(this.id, onFail);
+      getWorker().postMessage({ type: "create", id: this.id, canvas: offscreen, options, group }, [offscreen]);
     }
-    get animationSpeed() {
-      return this._targetAnimationSpeed;
-    }
-    set animationSpeed(value) {
-      this._targetAnimationSpeed = Math.max(0.1, Math.min(5, value));
-    }
-    get transitionDuration() {
-      return this._transitionDuration;
-    }
-    set transitionDuration(value) {
-      this._transitionDuration = Math.max(0, Math.min(5e3, value));
-    }
-    get saturation() {
-      return this._saturation;
-    }
-    set saturation(value) {
-      this._saturation = Math.max(0, Math.min(3, value));
-    }
-    get tintColor() {
-      return this._tintColor;
-    }
-    set tintColor(value) {
-      const newValue = value.map((v2) => Math.max(0, Math.min(1, v2)));
-      const changed = newValue.some((v2, i2) => v2 !== this._tintColor[i2]);
-      if (changed) {
-        this._tintColor = newValue;
-        if (this.hasImage) {
-          this.reblurCurrentImage();
-        }
-      }
-    }
-    get tintIntensity() {
-      return this._tintIntensity;
-    }
-    set tintIntensity(value) {
-      const newValue = Math.max(0, Math.min(1, value));
-      if (newValue !== this._tintIntensity) {
-        this._tintIntensity = newValue;
-        if (this.hasImage) {
-          this.reblurCurrentImage();
-        }
-      }
-    }
-    get dithering() {
-      return this._dithering;
-    }
-    set dithering(value) {
-      this._dithering = Math.max(0, Math.min(0.1, value));
-    }
-    get scale() {
-      return this._scale;
-    }
-    set scale(value) {
-      this._scale = Math.max(0.01, Math.min(4, value));
+    post(message, transfer = []) {
+      if (this.disposed || !worker) return;
+      worker.postMessage({ ...message, id: this.id }, transfer);
     }
     setOptions(options) {
-      if (options.warpIntensity !== void 0)
-        this.warpIntensity = options.warpIntensity;
-      if (options.blurPasses !== void 0)
-        this.blurPasses = options.blurPasses;
-      if (options.animationSpeed !== void 0)
-        this.animationSpeed = options.animationSpeed;
-      if (options.transitionDuration !== void 0)
-        this.transitionDuration = options.transitionDuration;
-      if (options.saturation !== void 0)
-        this.saturation = options.saturation;
-      if (options.tintColor !== void 0)
-        this.tintColor = options.tintColor;
-      if (options.tintIntensity !== void 0)
-        this.tintIntensity = options.tintIntensity;
-      if (options.dithering !== void 0)
-        this.dithering = options.dithering;
-      if (options.scale !== void 0)
-        this.scale = options.scale;
+      this.post({ type: "options", options });
     }
-    getOptions() {
-      return {
-        warpIntensity: this._warpIntensity,
-        blurPasses: this._blurPasses,
-        animationSpeed: this._targetAnimationSpeed,
-        transitionDuration: this._transitionDuration,
-        saturation: this._saturation,
-        tintColor: this._tintColor,
-        tintIntensity: this._tintIntensity,
-        dithering: this._dithering,
-        scale: this._scale
-      };
+    setSize(width, height) {
+      if (width === this.width && height === this.height) return;
+      this.width = width;
+      this.height = height;
+      this.post({ type: "size", width, height });
     }
-    // Image loading methods
-    loadImage(src) {
-      return new Promise((resolve, reject) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          this.gl.bindTexture(this.gl.TEXTURE_2D, this.sourceTexture);
-          this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, img);
-          this.processNewImage();
+    play(on) {
+      this.post({ type: "play", on });
+    }
+    render() {
+      this.post({ type: "render" });
+    }
+    async load(source, frame2 = false) {
+      if (this.disposed || frame2 && this.framePending) return;
+      const w2 = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+      const h2 = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+      if (!w2 || !h2) return;
+      const scale = Math.min(1, MAX_SOURCE_PX / Math.max(w2, h2));
+      this.framePending = true;
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(source, {
+          imageOrientation: "flipY",
+          resizeWidth: Math.max(1, Math.round(w2 * scale)),
+          resizeHeight: Math.max(1, Math.round(h2 * scale)),
+          resizeQuality: "medium"
+        });
+      } finally {
+        this.framePending = false;
+      }
+      if (this.disposed || !worker) {
+        bitmap.close();
+        return;
+      }
+      if (frame2) {
+        this.post({ type: "image", bitmap }, [bitmap]);
+        return;
+      }
+      const seq = ++nextSeq;
+      await new Promise((resolve) => {
+        const timer2 = window.setTimeout(() => {
+          loads.delete(seq);
           resolve();
-        };
-        img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
-        img.src = src;
+        }, LOAD_TIMEOUT_MS);
+        loads.set(seq, () => {
+          window.clearTimeout(timer2);
+          resolve();
+        });
+        this.post({ type: "image", bitmap, seq }, [bitmap]);
       });
-    }
-    loadImageElement(source) {
-      this.gl.bindTexture(this.gl.TEXTURE_2D, this.sourceTexture);
-      this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, source);
-      this.processNewImage();
-    }
-    loadImageData(data, width, height) {
-      this.gl.bindTexture(this.gl.TEXTURE_2D, this.sourceTexture);
-      this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, width, height, 0, this.gl.RGBA, this.gl.UNSIGNED_BYTE, data instanceof Uint8ClampedArray ? new Uint8Array(data.buffer) : data);
-      this.processNewImage();
-    }
-    loadFromImageData(imageData) {
-      this.loadImageData(imageData.data, imageData.width, imageData.height);
-    }
-    async loadBlob(blob) {
-      const bitmap = await createImageBitmap(blob);
-      this.loadImageElement(bitmap);
-      bitmap.close();
-    }
-    loadBase64(base64) {
-      const src = base64.startsWith("data:") ? base64 : `data:image/png;base64,${base64}`;
-      return this.loadImage(src);
-    }
-    async loadArrayBuffer(buffer, mimeType = "image/png") {
-      const blob = new Blob([buffer], { type: mimeType });
-      return this.loadBlob(blob);
-    }
-    loadGradient(colors, angle = 135) {
-      const size = 512;
-      const canvas = document.createElement("canvas");
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext("2d");
-      if (!ctx)
-        return;
-      const angleRad = angle * Math.PI / 180;
-      const x1 = size / 2 - Math.cos(angleRad) * size;
-      const y1 = size / 2 - Math.sin(angleRad) * size;
-      const x2 = size / 2 + Math.cos(angleRad) * size;
-      const y2 = size / 2 + Math.sin(angleRad) * size;
-      const gradient = ctx.createLinearGradient(x1, y1, x2, y2);
-      colors.forEach((color, i2) => {
-        gradient.addColorStop(i2 / (colors.length - 1), color);
-      });
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, size, size);
-      this.loadImageElement(canvas);
-    }
-    /**
-     * Process a new image: blur it and start transition
-     * This is the key optimization - blur only runs here, not every frame!
-     */
-    processNewImage() {
-      [this.currentAlbumFBO, this.nextAlbumFBO] = [
-        this.nextAlbumFBO,
-        this.currentAlbumFBO
-      ];
-      this.blurSourceInto(this.nextAlbumFBO);
-      this.hasImage = true;
-      this.isTransitioning = true;
-      this.transitionStartTime = performance.now();
-    }
-    /**
-     * Re-blur the current image (used when blurPasses changes)
-     * Updates nextAlbumFBO in place without starting a transition
-     */
-    reblurCurrentImage() {
-      this.blurSourceInto(this.nextAlbumFBO);
-    }
-    /**
-     * Blur the source texture into the target FBO (with tint applied before blur)
-     */
-    blurSourceInto(targetFBO) {
-      const gl = this.gl;
-      gl.useProgram(this.tintProgram);
-      this.setupAttributes();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFBO1.framebuffer);
-      gl.viewport(0, 0, BLUR_SIZE, BLUR_SIZE);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
-      gl.uniform1i(this.uniforms.tint.texture, 0);
-      gl.uniform3fv(this.uniforms.tint.tintColor, this._tintColor);
-      gl.uniform1f(this.uniforms.tint.tintIntensity, this._tintIntensity);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      gl.useProgram(this.blurProgram);
-      this.setupAttributes();
-      gl.uniform2f(this.uniforms.blur.resolution, BLUR_SIZE, BLUR_SIZE);
-      gl.uniform1i(this.uniforms.blur.texture, 0);
-      let readFBO = this.blurFBO1;
-      let writeFBO = this.blurFBO2;
-      for (let i2 = 0; i2 < this._blurPasses; i2++) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, writeFBO.framebuffer);
-        gl.viewport(0, 0, BLUR_SIZE, BLUR_SIZE);
-        gl.bindTexture(gl.TEXTURE_2D, readFBO.texture);
-        gl.uniform1f(this.uniforms.blur.offset, i2 + 0.5);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        [readFBO, writeFBO] = [writeFBO, readFBO];
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO.framebuffer);
-      gl.viewport(0, 0, BLUR_SIZE, BLUR_SIZE);
-      gl.bindTexture(gl.TEXTURE_2D, readFBO.texture);
-      gl.uniform1f(this.uniforms.blur.offset, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-    }
-    resize() {
-      const width = this.canvas.width;
-      const height = this.canvas.height;
-      if (this.warpFBO)
-        this.deleteFramebuffer(this.warpFBO);
-      this.warpFBO = this.createFramebuffer(width, height, true);
-    }
-    start() {
-      if (this.isPlaying)
-        return;
-      this.isPlaying = true;
-      this.lastFrameTime = performance.now();
-      requestAnimationFrame(this.renderLoop);
-    }
-    stop() {
-      this.isPlaying = false;
-      if (this.animationId !== null) {
-        cancelAnimationFrame(this.animationId);
-        this.animationId = null;
-      }
-    }
-    renderFrame(time) {
-      const now = performance.now();
-      if (time !== void 0) {
-        this.render(time, now);
-      } else {
-        const dt = (now - this.lastFrameTime) / 1e3;
-        this.lastFrameTime = now;
-        this._animationSpeed += (this._targetAnimationSpeed - this._animationSpeed) * 0.05;
-        this.accumulatedTime += dt * this._animationSpeed;
-        this.render(this.accumulatedTime, now);
-      }
     }
     dispose() {
-      this.stop();
-      const gl = this.gl;
-      gl.deleteProgram(this.blurProgram);
-      gl.deleteProgram(this.blendProgram);
-      gl.deleteProgram(this.tintProgram);
-      gl.deleteProgram(this.warpProgram);
-      gl.deleteProgram(this.outputProgram);
-      gl.deleteBuffer(this.positionBuffer);
-      gl.deleteBuffer(this.texCoordBuffer);
-      gl.deleteTexture(this.sourceTexture);
-      this.deleteFramebuffer(this.blurFBO1);
-      this.deleteFramebuffer(this.blurFBO2);
-      this.deleteFramebuffer(this.currentAlbumFBO);
-      this.deleteFramebuffer(this.nextAlbumFBO);
-      this.deleteFramebuffer(this.warpFBO);
-    }
-    renderLoop = (timestamp) => {
-      if (!this.isPlaying)
-        return;
-      const dt = (timestamp - this.lastFrameTime) / 1e3;
-      this.lastFrameTime = timestamp;
-      this._animationSpeed += (this._targetAnimationSpeed - this._animationSpeed) * 0.05;
-      this.accumulatedTime += dt * this._animationSpeed;
-      this.render(this.accumulatedTime, timestamp);
-      this.animationId = requestAnimationFrame(this.renderLoop);
-    };
-    /**
-     * Main render loop - very efficient!
-     * Just: blend album FBOs → domain warp → output
-     */
-    render(time, timestamp = performance.now()) {
-      const gl = this.gl;
-      const width = this.canvas.width;
-      const height = this.canvas.height;
-      let blendFactor = 1;
-      if (this.isTransitioning) {
-        const elapsed = timestamp - this.transitionStartTime;
-        blendFactor = Math.min(1, elapsed / this._transitionDuration);
-        if (blendFactor >= 1) {
-          this.isTransitioning = false;
-        }
-      }
-      let blendedTexture;
-      if (this.isTransitioning && blendFactor < 1) {
-        gl.useProgram(this.blendProgram);
-        this.setupAttributes();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFBO1.framebuffer);
-        gl.viewport(0, 0, BLUR_SIZE, BLUR_SIZE);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.currentAlbumFBO.texture);
-        gl.uniform1i(this.uniforms.blend.texture1, 0);
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, this.nextAlbumFBO.texture);
-        gl.uniform1i(this.uniforms.blend.texture2, 1);
-        gl.uniform1f(this.uniforms.blend.blend, blendFactor);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        blendedTexture = this.blurFBO1.texture;
-        gl.useProgram(this.warpProgram);
-        this.setupAttributes();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.warpFBO.framebuffer);
-        gl.viewport(0, 0, width, height);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, blendedTexture);
-        gl.uniform1i(this.uniforms.warp.texture, 0);
-        gl.uniform1f(this.uniforms.warp.time, time);
-        gl.uniform1f(this.uniforms.warp.intensity, this._warpIntensity);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        gl.useProgram(this.outputProgram);
-        this.setupAttributes();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.viewport(0, 0, width, height);
-        gl.bindTexture(gl.TEXTURE_2D, this.warpFBO.texture);
-        gl.uniform1i(this.uniforms.output.texture, 0);
-        gl.uniform1f(this.uniforms.output.saturation, this._saturation);
-        gl.uniform1f(this.uniforms.output.dithering, this._dithering);
-        gl.uniform1f(this.uniforms.output.time, time);
-        gl.uniform1f(this.uniforms.output.scale, this._scale);
-        gl.uniform2f(this.uniforms.output.resolution, width, height);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-      } else {
-        gl.useProgram(this.warpProgram);
-        this.setupAttributes();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.warpFBO.framebuffer);
-        gl.viewport(0, 0, width, height);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, this.nextAlbumFBO.texture);
-        gl.uniform1i(this.uniforms.warp.texture, 0);
-        gl.uniform1f(this.uniforms.warp.time, time);
-        gl.uniform1f(this.uniforms.warp.intensity, this._warpIntensity);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-        gl.useProgram(this.outputProgram);
-        this.setupAttributes();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.viewport(0, 0, width, height);
-        gl.bindTexture(gl.TEXTURE_2D, this.warpFBO.texture);
-        gl.uniform1i(this.uniforms.output.texture, 0);
-        gl.uniform1f(this.uniforms.output.saturation, this._saturation);
-        gl.uniform1f(this.uniforms.output.dithering, this._dithering);
-        gl.uniform1f(this.uniforms.output.time, time);
-        gl.uniform1f(this.uniforms.output.scale, this._scale);
-        gl.uniform2f(this.uniforms.output.resolution, width, height);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-      }
-    }
-    setupAttributes() {
-      const gl = this.gl;
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-      gl.enableVertexAttribArray(this.attribs.position);
-      gl.vertexAttribPointer(this.attribs.position, 2, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
-      gl.enableVertexAttribArray(this.attribs.texCoord);
-      gl.vertexAttribPointer(this.attribs.texCoord, 2, gl.FLOAT, false, 0, 0);
-    }
-    createShader(type, source) {
-      const gl = this.gl;
-      const shader = gl.createShader(type);
-      if (!shader)
-        throw new Error("Failed to create shader");
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-        const error = gl.getShaderInfoLog(shader);
-        gl.deleteShader(shader);
-        throw new Error(`Shader compile error: ${error}`);
-      }
-      return shader;
-    }
-    createProgram(vertexSource, fragmentSource) {
-      const gl = this.gl;
-      const vertexShader = this.createShader(gl.VERTEX_SHADER, vertexSource);
-      const fragmentShader = this.createShader(gl.FRAGMENT_SHADER, fragmentSource);
-      const program = gl.createProgram();
-      if (!program)
-        throw new Error("Failed to create program");
-      gl.attachShader(program, vertexShader);
-      gl.attachShader(program, fragmentShader);
-      gl.linkProgram(program);
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-        const error = gl.getProgramInfoLog(program);
-        gl.deleteProgram(program);
-        throw new Error(`Program link error: ${error}`);
-      }
-      gl.deleteShader(vertexShader);
-      gl.deleteShader(fragmentShader);
-      return program;
-    }
-    createBuffer(data) {
-      const gl = this.gl;
-      const buffer = gl.createBuffer();
-      if (!buffer)
-        throw new Error("Failed to create buffer");
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-      return buffer;
-    }
-    createTexture() {
-      const gl = this.gl;
-      const texture = gl.createTexture();
-      if (!texture)
-        throw new Error("Failed to create texture");
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      return texture;
-    }
-    createFramebuffer(width, height, useHighPrecision = false) {
-      const gl = this.gl;
-      const texture = this.createTexture();
-      const canUseHalfFloat = useHighPrecision && this.halfFloatExt && this.halfFloatLinearExt;
-      const type = canUseHalfFloat ? this.halfFloatExt.HALF_FLOAT_OES : gl.UNSIGNED_BYTE;
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, type, null);
-      const framebuffer = gl.createFramebuffer();
-      if (!framebuffer)
-        throw new Error("Failed to create framebuffer");
-      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-      return { framebuffer, texture };
-    }
-    deleteFramebuffer(fbo) {
-      this.gl.deleteFramebuffer(fbo.framebuffer);
-      this.gl.deleteTexture(fbo.texture);
+      if (this.disposed) return;
+      this.post({ type: "dispose" });
+      this.disposed = true;
+      failures.delete(this.id);
     }
   };
+
+  // src/host.ts
+  var spicetify = () => window.Spicetify;
+  var platform = () => spicetify()?.Platform;
+  var playerApi = () => platform()?.PlayerAPI;
+  var Emitter = class {
+    constructor() {
+      this.listeners = /* @__PURE__ */ new Map();
+    }
+    on(type, listener) {
+      if (!this.listeners.has(type)) this.listeners.set(type, /* @__PURE__ */ new Set());
+      this.listeners.get(type).add(listener);
+      return () => this.off(type, listener);
+    }
+    off(type, listener) {
+      this.listeners.get(type)?.delete(listener);
+    }
+    count(type) {
+      return this.listeners.get(type)?.size ?? 0;
+    }
+    emit(type, value) {
+      for (const listener of [...this.listeners.get(type) ?? []]) {
+        try {
+          listener(value);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+    }
+  };
+  function waitFor(read2, interval = 100) {
+    return new Promise((resolve) => {
+      const check = () => {
+        let value;
+        try {
+          value = read2();
+        } catch {
+        }
+        if (value) resolve(value);
+        else setTimeout(check, interval);
+      };
+      check();
+    });
+  }
+  function playerState() {
+    const api = playerApi();
+    return api && (api._state || api.getState?.()) || null;
+  }
+  var REPEAT_MODES = ["off", "context", "track"];
+  var playerEvents = new Emitter();
+  var queueEvents = new Emitter();
+  var lastVolume = 0.5;
+  function libraryHas(uri) {
+    const library = platform()?.LibraryAPI;
+    if (typeof library?.containsSync !== "function") return void 0;
+    try {
+      const known = library.containsSync(uri);
+      return typeof known === "boolean" ? known : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  function muteHelper() {
+    return platform()?.PlaybackAPI?.getMuteHelper?.() ?? null;
+  }
+  var Player = {
+    get state() {
+      const s2 = playerState();
+      return s2?.item ? s2 : null;
+    },
+    get track() {
+      return playerState()?.item ?? null;
+    },
+    get isPlaying() {
+      const s2 = playerState();
+      return !!s2 && s2.isPaused === false;
+    },
+    get position() {
+      const s2 = playerState();
+      if (!s2?.item) return 0;
+      const at = (s2.isPaused ? 0 : (Date.now() - s2.timestamp) * (s2.speed || 1)) + s2.positionAsOfTimestamp;
+      return Math.max(0, Math.min(at, s2.duration || at));
+    },
+    get duration() {
+      return playerState()?.duration || 0;
+    },
+    get progress() {
+      const d2 = Player.duration;
+      return d2 ? Player.position / d2 : 0;
+    },
+    get shuffle() {
+      return !!playerState()?.shuffle;
+    },
+    get repeat() {
+      return REPEAT_MODES[playerState()?.repeat || 0];
+    },
+    get volume() {
+      const playback2 = platform()?.PlaybackAPI;
+      if (!playback2) return 0;
+      return typeof playback2._volume === "number" ? playback2._volume : playback2.__volume || 0;
+    },
+    get muted() {
+      const helper = muteHelper();
+      return typeof helper?.isMuted === "function" ? !!helper.isMuted() : Player.volume === 0;
+    },
+    get liked() {
+      const item = Player.track;
+      if (!item) return false;
+      const known = libraryHas(item.uri);
+      return known !== void 0 ? known : item.metadata?.["collection.in_collection"] === "true";
+    },
+    get service() {
+      return playerApi();
+    },
+    play: () => playerApi().resume(),
+    pause: () => playerApi().pause(),
+    toggle: () => Player.isPlaying ? Player.pause() : Player.play(),
+    next: () => playerApi().skipToNext(),
+    previous: () => playerApi().skipToPrevious(),
+    seek: (ms) => playerApi().seekTo(Math.max(0, Math.round(ms))),
+    seekBy: (ms) => ms >= 0 ? playerApi().seekForward(ms) : playerApi().seekBackward(-ms),
+    volumeUp: () => platform().PlaybackAPI.raiseVolume(),
+    volumeDown: () => platform().PlaybackAPI.lowerVolume(),
+    setShuffle: (on) => playerApi().setShuffle(!!on),
+    setRepeat: (mode) => {
+      const index = typeof mode === "number" ? mode : REPEAT_MODES.indexOf(mode);
+      if (index < 0) throw new Error('Player.setRepeat: use "off", "context" or "track".');
+      return playerApi().setRepeat(index);
+    },
+    setVolume: (level) => platform().PlaybackAPI.setVolume(Math.max(0, Math.min(1, level))),
+    setMuted: (muted) => {
+      const helper = muteHelper();
+      if (typeof helper?.mute === "function" && typeof helper?.unmute === "function") {
+        return muted ? helper.mute() : helper.unmute();
+      }
+      if (muted) {
+        lastVolume = Player.volume || lastVolume;
+        return Player.setVolume(0);
+      }
+      return Player.setVolume(lastVolume);
+    },
+    on: (type, listener) => playerEvents.on(type, listener),
+    off: (type, listener) => playerEvents.off(type, listener)
+  };
+  void waitFor(() => playerApi()?._events).then((events) => {
+    let last = Player.state;
+    events.addListener("update", () => {
+      const current = Player.state;
+      playerEvents.emit("state", current);
+      if (last?.item?.uri !== current?.item?.uri) playerEvents.emit("track", current);
+      if (last?.isPaused !== current?.isPaused) playerEvents.emit("playpause", current);
+      last = current;
+    });
+    events.addListener("queue_update", () => queueEvents.emit("change", Queue.next));
+    setInterval(() => {
+      if (playerEvents.count("progress") > 0 && Player.isPlaying) playerEvents.emit("progress", Player.position);
+    }, 100);
+  });
+  function queueState() {
+    const queue = playerApi()?._queue;
+    return queue?._queue || queue?._state || { nextTracks: [], prevTracks: [] };
+  }
+  function queueEntry(raw) {
+    const track = raw?.contextTrack ?? raw ?? {};
+    const meta = track.metadata || {};
+    return {
+      uri: track.uri,
+      uid: track.uid,
+      title: meta.title,
+      artist: meta.artist_name,
+      album: meta.album_title,
+      image: meta.image_url,
+      provider: raw?.provider
+    };
+  }
+  var Queue = {
+    get next() {
+      return (queueState().nextTracks || []).map(queueEntry);
+    },
+    get previous() {
+      return (queueState().prevTracks || []).map(queueEntry);
+    },
+    get current() {
+      return queueState().track ? queueEntry(queueState().track) : null;
+    },
+    on: (type, listener) => queueEvents.on(type, listener)
+  };
+  var Navigation = {
+    get path() {
+      return platform()?.History?.location?.pathname || "/";
+    },
+    go: (path) => platform().History.push(path)
+  };
+  function accessToken() {
+    return platform()?.AuthorizationAPI?.getState?.()?.token?.accessToken;
+  }
+  async function request(method, url, options = {}) {
+    if (/^(sp|wg|hm):\/\//.test(url)) {
+      return spicetify().CosmosAsync.resolve(method, url, options.body, options.headers).then(
+        (response2) => response2 && typeof response2 === "object" && "body" in response2 ? response2 : { status: 200, headers: {}, body: response2 }
+      );
+    }
+    const target = new URL(url);
+    const headers = { ...options.headers };
+    const isWebApi = target.hostname === "api.spotify.com";
+    const isSpClient = /spclient/.test(target.hostname) && /spotify\.com$/.test(target.hostname);
+    if (isWebApi || isSpClient) headers.Authorization = `Bearer ${accessToken()}`;
+    if (isSpClient) {
+      headers["Spotify-App-Version"] = platform()?.version;
+      if (platform()?.PlatformData?.app_platform) headers["App-Platform"] = platform().PlatformData.app_platform;
+    }
+    for (const [key, value] of Object.entries(options.query || {})) target.searchParams.append(key, value);
+    const init = { method, headers };
+    if (options.body !== void 0 && options.body !== null) {
+      const body2 = options.body;
+      if (typeof body2 === "string" || body2 instanceof Blob || body2 instanceof FormData || body2 instanceof ArrayBuffer) {
+        init.body = body2;
+      } else {
+        init.body = JSON.stringify(body2);
+        headers["Content-Type"] ||= "application/json";
+      }
+    }
+    const response = await fetch(target.toString(), init);
+    const text = await response.text();
+    let body = text;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+    }
+    return { status: response.status, headers: {}, body };
+  }
+  function bodyOf(method) {
+    return async (url, options) => {
+      const response = await request(method, url, options);
+      if (response.status >= 400) {
+        const message = response.body?.error?.message || response.body?.error || `Request failed with status ${response.status}`;
+        const error = new Error(String(message));
+        error.status = response.status;
+        error.body = response.body;
+        throw error;
+      }
+      return response.body;
+    };
+  }
+  var Http = {
+    get: bodyOf("GET"),
+    post: bodyOf("POST"),
+    put: bodyOf("PUT"),
+    delete: bodyOf("DELETE")
+  };
+  async function graphql(name, variables) {
+    const gql = spicetify()?.GraphQL;
+    const definition = gql?.Definitions?.[name];
+    if (!definition) return null;
+    const result = await gql.Request(definition, variables);
+    return result?.data ?? null;
+  }
+  var IMAGE_PLANS = {
+    track: ["getTrack", (d2) => d2?.trackUnion?.albumOfTrack?.coverArt],
+    album: ["getAlbum", (d2) => d2?.albumUnion?.coverArt],
+    artist: ["queryArtistOverview", (d2) => d2?.artistUnion?.visuals?.avatarImage],
+    playlist: ["fetchPlaylistMetadata", (d2) => d2?.playlistV2?.images?.items?.[0]]
+  };
+  async function imageOf(value) {
+    if (/^https?:|^spotify:image:/.test(value)) return value;
+    const current = Player.track;
+    if (current?.uri === value) {
+      const meta = current.metadata || {};
+      const image = meta.image_xlarge_url || meta.image_large_url || meta.image_url;
+      if (image) return image;
+    }
+    const plan = IMAGE_PLANS[value.split(":")[1]];
+    if (!plan) return null;
+    const data = await graphql(plan[0], {
+      uri: value,
+      locale: "",
+      offset: 0,
+      limit: 1,
+      includePrerelease: false,
+      enableWatchFeedEntrypoint: false
+    });
+    const art = plan[1](data);
+    return (art?.sources ? art.sources[0] : art)?.url ?? null;
+  }
+  var hex = (color2) => color2?.hex || (typeof color2 === "string" ? color2 : void 0);
+  var Colors = {
+    async extract(value) {
+      try {
+        const image = await imageOf(value);
+        if (image) {
+          const data = await graphql("fetchExtractedColors", { imageUris: [image], uris: [image] });
+          const entry = data?.extractedColors?.[0];
+          if (entry) {
+            return {
+              raw: hex(entry.colorRaw),
+              light: hex(entry.colorLight),
+              dark: hex(entry.colorDark),
+              isFallback: !!entry.colorRaw?.isFallback
+            };
+          }
+        }
+      } catch {
+      }
+      const colors = await spicetify()?.colorExtractor?.(value);
+      if (!colors) throw new Error(`Spotify returned no colors for ${value}.`);
+      return { raw: colors.VIBRANT || colors.PROMINENT, light: colors.LIGHT_VIBRANT, dark: colors.DARK_VIBRANT };
+    }
+  };
+  var Locale = {
+    get language() {
+      const locale = spicetify()?.Locale;
+      try {
+        if (typeof locale?.getLocaleForTranslation === "function") return String(locale.getLocaleForTranslation());
+        if (locale?._localeForTranslation?.baseName) return String(locale._localeForTranslation.baseName);
+        if (typeof locale?.getLocale === "function") return String(locale.getLocale());
+      } catch {
+      }
+      return navigator.language || "en";
+    }
+  };
+  var Audio = {
+    analysis(uri) {
+      const target = uri || Player.track?.uri;
+      const [, type, id] = String(target || "").split(":");
+      if (type !== "track" || !id) return Promise.reject(new Error("Audio.analysis needs a track URI."));
+      return Http.get(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`);
+    }
+  };
+  var Topbar = {
+    add(options) {
+      const button2 = new (spicetify()).Topbar.Button(options.label, options.icon, options.onClick, false, options.side === "right");
+      return {
+        element: button2.element,
+        remove: () => button2.deregister?.()
+      };
+    }
+  };
+  var ProfileMenu = {
+    add(options) {
+      const item = new (spicetify()).Menu.Item(options.label, false, options.onSelect, options.icon);
+      item.register();
+      return { remove: () => item.deregister?.() };
+    }
+  };
+  function notify(message, options = {}) {
+    const show = spicetify()?.showNotification;
+    if (typeof show === "function") show(message, options.type === "error", options.duration);
+    else console.log(message);
+  }
+  var host = {
+    Player,
+    Queue,
+    Navigation,
+    Http,
+    Colors,
+    Locale,
+    Audio,
+    Topbar,
+    ProfileMenu,
+    notify,
+    get Platform() {
+      return platform();
+    },
+    get React() {
+      return spicetify()?.React;
+    },
+    get ReactDOM() {
+      return spicetify()?.ReactDOM;
+    },
+    get Mousetrap() {
+      return spicetify()?.Mousetrap;
+    },
+    get Components() {
+      const c2 = spicetify()?.ReactComponent || {};
+      return { ContextMenu: c2.ContextMenu, Menu: c2.Menu, MenuItem: c2.MenuItem, SubMenuItem: c2.MenuSubMenuItem };
+    }
+  };
+  var isHostReady = () => !!(playerApi() && platform()?.History && spicetify()?.React && spicetify()?.ReactDOM && spicetify()?.CosmosAsync);
+  var whenHostReady = () => waitFor(isHostReady);
 
   // src/settings/shared.ts
   function clamp(n, min, max) {
@@ -942,21 +726,14 @@
     const style = ensureStyleTag(id);
     if (style.textContent !== css) style.textContent = css;
   }
-  var HEADER_IMAGE = ".main-view-container :is(.CFSFpy4cXrwDj5sahXMg, .MBkMkO6BD5uZ1ZM2pvvU)";
-  var ARTIST_HEADER_IMAGE = '.main-view-container:has([data-testid="artist-page"]) :is(.CFSFpy4cXrwDj5sahXMg, .MBkMkO6BD5uZ1ZM2pvvU)';
-  var CANVAS_CONTAINER_SEL = ".dqJFUEMpr3OgDWpVX6TH";
+  var HEADER_IMAGE = ".main-view-container :is(.b7x0AwQ51vLACMAHB71B, .L0UgUY1nWxdZ3XyrJNMt)";
+  var ARTIST_HEADER_IMAGE = '.main-view-container:has([data-testid="artist-page"]) .b7x0AwQ51vLACMAHB71B';
+  var CANVAS_CONTAINER_SEL = ".main-nowPlayingView-canvasVisualEnhancement";
   function hasMountedCanvasMedia(el) {
     if (!el) return false;
     if (el.querySelector("video")) return true;
     const img = el.querySelector("img");
     return !!img && !!img.getAttribute("src");
-  }
-  function getOsName() {
-    return (Spicetify?.Platform?.PlatformData?.os_name || navigator.platform || "").toString().toLowerCase();
-  }
-  function isUnixLikeOS() {
-    const os = getOsName();
-    return os.includes("linux") || os.includes("mac") || os.includes("darwin") || os.includes("osx") || os.includes("macos");
   }
 
   // src/settings/features/backgroundAppearance.ts
@@ -978,7 +755,6 @@
     window.dispatchEvent(new Event("liquifyBackgroundChange"));
   }
   var BG_SURFACES = {
-    // The two crossfading cover layers — every non-animated mode.
     static: {
       blurKey: "liquify-bg-blur",
       brightnessKey: "liquify-bg-brightness",
@@ -986,8 +762,6 @@
       brightnessVar: "--liquify-bg-brightness",
       defaults: { blur: 7, brightness: 45 }
     },
-    // Kawarp: the blur is rescaled into render passes in kawarpBackground.ts, so
-    // only the brightness reaches CSS.
     kawarp: {
       blurKey: "liquify-kawarp-blur",
       brightnessKey: "liquify-kawarp-brightness",
@@ -995,9 +769,6 @@
       brightnessVar: "--liquify-kawarp-brightness",
       defaults: { blur: 10, brightness: 45 }
     },
-    // The drifting blob field. Its old look was hard-coded blur(50px)
-    // brightness(60%); those are its defaults so nothing changes for anyone who
-    // never touches the sliders.
     tiles: {
       blurKey: "liquify-tiles-blur",
       brightnessKey: "liquify-tiles-brightness",
@@ -1077,30 +848,22 @@
     contrast: { min: 0, max: 300 }
   };
   var CROSSFADE_MS = 600;
-  var TARGET_FPS = 60;
   var MAX_KAWARP_PX = 1280;
   var MAX_DPR = 1.5;
   var RESIZE_SETTLE_MS = 160;
-  var MAX_FRAME_STEP_MS = 250;
+  var VIDEO_FPS = 30;
   function read(key) {
     const range = KAWARP_RANGES[key];
     return clamp(readNum(KAWARP_KEYS[key], KAWARP_DEFAULTS[key]), range.min, range.max);
   }
   function kawarpOptions() {
     return {
-      // The generic 0-100 slider maps onto Kawarp's 0-1 intensity.
       warpIntensity: read("warp") / 100,
-      // Kawarp counts blur passes (1-40) rather than pixels, so the slider is
-      // rescaled. It has its own stored value — see backgroundAppearance.ts.
       blurPasses: Math.max(
         1,
         Math.round(clamp(readBackgroundAppearance("kawarp", "blur"), 0, 100) / 100 * 40)
       ),
-      // Only informational here: the shared loop below advances its own clock, so
-      // the speed is applied there rather than by Kawarp's accumulator.
       animationSpeed: read("speed") / 100,
-      // Kawarp's own blend stays off — the crossfade is the two-canvas stack in
-      // swap(), so each renderer only ever holds one still image.
       transitionDuration: 0,
       saturation: read("saturation") / 100,
       scale: clamp(read("scale") / 100, 0.01, 4)
@@ -1131,43 +894,35 @@
       this.swapTimer = 0;
       this.resizeTimer = 0;
       this.resizeObserver = null;
-      // Guards against a slow decode resolving after the mode moved on.
       this.token = 0;
       this.lastUrl = "";
       this.lastOptions = "";
       this.active = false;
-      // WebGL refused a context, or the picture failed to decode with CORS. Either
-      // way the caller has to paint something else.
       this.failed = false;
       this.failedUrls = /* @__PURE__ */ new Set();
-      // --- Shared render loop ---
       this.live = /* @__PURE__ */ new Set();
-      this.rafId = 0;
-      this.lastFrame = 0;
-      /** The warp's own time. Shared, so both renderers stay in phase. */
-      this.clock = 0;
-      this.speed = 1;
-      this.tick = (now) => {
-        this.rafId = requestAnimationFrame(this.tick);
-        const elapsed = now - this.lastFrame;
-        if (elapsed < 1e3 / TARGET_FPS - 4) return;
-        this.lastFrame = now;
-        this.clock += Math.min(elapsed, MAX_FRAME_STEP_MS) / 1e3 * this.speed;
-        for (const renderer of this.live) {
-          try {
-            renderer.renderFrame(this.clock);
-          } catch {
-          }
-        }
-      };
+      this.video = null;
+      this.videoFrame = 0;
       this.el = document.createElement("div");
       this.el.className = "liquify-kawarp-bg";
       this.el.setAttribute("aria-hidden", "true");
-      document.addEventListener("visibilitychange", () => this.syncLoop());
+      document.addEventListener("visibilitychange", () => {
+        this.syncLoop();
+        this.syncVideo();
+      });
+      onStop(() => this.dispose());
     }
-    /** Whether this URL can be shown. A picture Kawarp could not read (an image
-     *  host that sends no Access-Control-Allow-Origin — WebGL needs the pixels,
-     *  unlike a plain CSS background) has to fall back to the static layers. */
+    dispose() {
+      this.stopVideo();
+      this.token++;
+      window.clearTimeout(this.swapTimer);
+      window.clearTimeout(this.resizeTimer);
+      this.live.clear();
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      for (const layer of this.layers) layer.renderer.dispose();
+      this.layers = [];
+    }
     canRender(url) {
       return !this.failed && !!url && !this.failedUrls.has(url);
     }
@@ -1176,52 +931,82 @@
       this.active = active;
       this.el.classList.toggle("active", active);
       this.syncLoop();
+      this.syncVideo();
     }
-    /** Re-reads the settings and pushes them into both renderers. */
     applyOptions() {
       const options = kawarpOptions();
-      this.speed = options.animationSpeed;
       if (this.layers.length === 0) return;
       const next = JSON.stringify(options);
       if (next === this.lastOptions) return;
       this.lastOptions = next;
       for (const layer of this.layers) layer.renderer.setOptions(options);
     }
-    /** Paints `url`, crossfading from whatever is already on screen. */
-    show(url) {
+    show(url, video = false) {
       if (!this.ensureLayers()) return;
       this.applyOptions();
-      if (url === this.lastUrl) return;
-      this.lastUrl = url;
-      void this.swap(url);
+      const key = video ? "video:" + url : url;
+      if (key === this.lastUrl) return;
+      this.lastUrl = key;
+      void this.swap(url, video);
     }
-    // --- The loop -------------------------------------------------------------
+    syncVideo() {
+      const video = this.video;
+      if (!video) return;
+      if (this.active && !document.hidden) void video.play().catch(() => {
+      });
+      else video.pause();
+    }
+    stopVideo() {
+      const video = this.video;
+      this.video = null;
+      if (!video) return;
+      if (this.videoFrame) video.cancelVideoFrameCallback(this.videoFrame);
+      this.videoFrame = 0;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+    feedVideo(video, renderer) {
+      let last = 0;
+      const step = (now) => {
+        if (this.video !== video) return;
+        this.videoFrame = video.requestVideoFrameCallback(step);
+        if (now - last < 1e3 / VIDEO_FPS - 4) return;
+        last = now;
+        void renderer.load(video, true).catch(() => {
+        });
+      };
+      this.videoFrame = video.requestVideoFrameCallback(step);
+    }
     syncLoop() {
-      const wanted = this.active && this.live.size > 0 && !document.hidden;
-      if (wanted && !this.rafId) {
-        this.lastFrame = performance.now();
-        this.rafId = requestAnimationFrame(this.tick);
-      } else if (!wanted && this.rafId) {
-        cancelAnimationFrame(this.rafId);
-        this.rafId = 0;
-      }
+      const playing2 = this.active && !document.hidden;
+      for (const layer of this.layers) layer.renderer.play(playing2 && this.live.has(layer.renderer));
     }
-    // --- Layers ---------------------------------------------------------------
     ensureLayers() {
       if (this.failed) return false;
       if (this.layers.length === 2) return true;
-      try {
-        this.layers = [0, 1].map(() => {
-          const canvas = document.createElement("canvas");
-          canvas.className = "liquify-kawarp-canvas";
-          this.el.appendChild(canvas);
-          return { canvas, renderer: new Kawarp(canvas, kawarpOptions()) };
-        });
-      } catch (error) {
+      const fail = (error) => {
+        if (this.failed) return;
         console.warn("[Liquify] Kawarp unavailable, falling back to the static background.", error);
         this.failed = true;
-        this.el.replaceChildren();
+        for (const layer of this.layers) layer.renderer.dispose();
         this.layers = [];
+        this.el.replaceChildren();
+        window.dispatchEvent(new Event("liquifyBackgroundChange"));
+      };
+      if (!canUseWorkerKawarp()) {
+        fail();
+        return false;
+      }
+      try {
+        this.layers = [0, 1].map(() => {
+          const canvas2 = document.createElement("canvas");
+          canvas2.className = "liquify-kawarp-canvas";
+          this.el.appendChild(canvas2);
+          return { canvas: canvas2, renderer: new WorkerKawarp(canvas2, kawarpOptions(), "liquify-background", fail) };
+        });
+      } catch (error) {
+        fail(error);
         return false;
       }
       for (const layer of this.layers) this.sizeCanvas(layer);
@@ -1229,28 +1014,51 @@
       this.lastOptions = JSON.stringify(kawarpOptions());
       return true;
     }
-    async swap(url) {
+    async swap(url, video = false) {
       const token = ++this.token;
+      this.stopVideo();
       let source;
       try {
-        source = await decodeImage(url);
+        source = video ? await openVideo(url) : await decodeImage(url);
       } catch {
         this.failedUrls.add(url);
         if (token === this.token) this.lastUrl = "";
         window.dispatchEvent(new Event("liquifyBackgroundChange"));
         return;
       }
-      if (token !== this.token || this.layers.length < 2) return;
+      const release = () => {
+        if (!(source instanceof HTMLVideoElement)) return;
+        source.pause();
+        source.removeAttribute("src");
+        source.load();
+      };
+      if (token !== this.token || this.layers.length < 2) {
+        release();
+        return;
+      }
       const incoming = this.useA ? this.layers[0] : this.layers[1];
       const outgoing = this.useA ? this.layers[1] : this.layers[0];
       this.sizeCanvas(incoming);
-      incoming.renderer.loadImageElement(source);
+      try {
+        await incoming.renderer.load(source);
+      } catch {
+        release();
+        this.failedUrls.add(url);
+        if (token === this.token) this.lastUrl = "";
+        window.dispatchEvent(new Event("liquifyBackgroundChange"));
+        return;
+      }
+      if (token !== this.token) {
+        release();
+        return;
+      }
+      if (source instanceof HTMLVideoElement) {
+        this.video = source;
+        this.feedVideo(source, incoming.renderer);
+        this.syncVideo();
+      }
       this.live.add(incoming.renderer);
       this.syncLoop();
-      try {
-        incoming.renderer.renderFrame(this.clock);
-      } catch {
-      }
       await nextFrame();
       if (token !== this.token) return;
       incoming.canvas.classList.add("active", "is-front");
@@ -1274,11 +1082,6 @@
       });
       this.resizeObserver.observe(this.el);
     }
-    /** Matches a renderer's backing store to the space it is stretched across.
-     *
-     *  Kawarp draws at canvas.width/height and never touches them — its resize()
-     *  only reallocates the warp buffer to whatever they already say. Left unset,
-     *  every frame renders at a bare canvas's 300x150 and is scaled up by CSS. */
     sizeCanvas(layer) {
       const width = this.el.clientWidth;
       const height = this.el.clientHeight;
@@ -1286,15 +1089,7 @@
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
       const longest = Math.max(width, height) * dpr;
       const factor = longest > MAX_KAWARP_PX ? MAX_KAWARP_PX / longest * dpr : dpr;
-      const target = { width: Math.round(width * factor), height: Math.round(height * factor) };
-      if (layer.canvas.width === target.width && layer.canvas.height === target.height) return;
-      layer.canvas.width = target.width;
-      layer.canvas.height = target.height;
-      layer.renderer.resize();
-      try {
-        layer.renderer.renderFrame(this.clock);
-      } catch {
-      }
+      layer.renderer.setSize(Math.round(width * factor), Math.round(height * factor));
     }
   };
   function decodeImage(url) {
@@ -1302,6 +1097,18 @@
     image.crossOrigin = "anonymous";
     image.src = url;
     return image.decode().then(() => image);
+  }
+  function openVideo(url) {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = url;
+    return new Promise((resolve, reject) => {
+      video.addEventListener("loadeddata", () => resolve(), { once: true });
+      video.addEventListener("error", () => reject(video.error), { once: true });
+    }).then(() => video);
   }
   function nextFrame() {
     return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -1313,26 +1120,31 @@
   var STORE = "images";
   var LIBRARY_SELECTED_KEY = "liquify-bg-library-id";
   var LEGACY_IMAGE_KEY = "liquify-bg-image";
+  var ARTIST_LIBRARY_SELECTED_KEY = "liquify-artist-bg-library-id";
+  var LEGACY_ARTIST_IMAGE_KEY = "liquify-artist-bg-image";
+  function isVideoBlob(blob) {
+    return !!blob && blob.type.startsWith("video/");
+  }
   var dbPromise = null;
   function openDb() {
     if (dbPromise) return dbPromise;
     dbPromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = () => {
-        const db = request.result;
+      const request2 = indexedDB.open(DB_NAME, DB_VERSION);
+      request2.onupgradeneeded = () => {
+        const db = request2.result;
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id" });
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request2.onsuccess = () => resolve(request2.result);
+      request2.onerror = () => reject(request2.error);
     });
     return dbPromise;
   }
-  function tx(mode, run) {
+  function tx(mode, run2) {
     return openDb().then(
       (db) => new Promise((resolve, reject) => {
-        const request = run(db.transaction(STORE, mode).objectStore(STORE));
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
+        const request2 = run2(db.transaction(STORE, mode).objectStore(STORE));
+        request2.onsuccess = () => resolve(request2.result);
+        request2.onerror = () => reject(request2.error);
       })
     );
   }
@@ -1346,7 +1158,7 @@
   }
   async function addImages(files) {
     for (const file of files) {
-      if (!file.type.startsWith("image/")) continue;
+      if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) continue;
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         name: file.name,
@@ -1358,64 +1170,673 @@
   }
   async function deleteImage(id) {
     await tx("readwrite", (s2) => s2.delete(id));
-    if (localStorage.getItem(LIBRARY_SELECTED_KEY) === id) {
-      localStorage.removeItem(LIBRARY_SELECTED_KEY);
-      await refreshSelected();
+    for (const selection of [background, artist]) {
+      if (localStorage.getItem(selection.key) !== id) continue;
+      localStorage.removeItem(selection.key);
+      await selection.refresh();
     }
   }
-  var currentUrl = null;
-  var currentId = "";
+  function createSelection(key, legacyKey, changeEvent) {
+    let currentUrl = null;
+    let currentId = "";
+    let currentVideo = false;
+    function revoke() {
+      if (currentUrl && currentUrl.startsWith("blob:")) URL.revokeObjectURL(currentUrl);
+      currentUrl = null;
+      currentVideo = false;
+    }
+    async function refresh() {
+      const id = localStorage.getItem(key) || "";
+      if (!id) {
+        revoke();
+        currentId = "";
+        currentUrl = localStorage.getItem(legacyKey) || null;
+        window.dispatchEvent(new Event(changeEvent));
+        return;
+      }
+      if (id === currentId && currentUrl) return;
+      try {
+        const entry = await tx("readonly", (s2) => s2.get(id));
+        revoke();
+        currentId = id;
+        currentUrl = entry?.blob ? URL.createObjectURL(entry.blob) : null;
+        currentVideo = isVideoBlob(entry?.blob);
+      } catch {
+        revoke();
+        currentId = "";
+      }
+      window.dispatchEvent(new Event(changeEvent));
+    }
+    return {
+      key,
+      refresh,
+      url: () => currentUrl,
+      isVideo: () => currentVideo,
+      select(id) {
+        localStorage.setItem(key, id);
+        void refresh();
+      }
+    };
+  }
+  var background = createSelection(LIBRARY_SELECTED_KEY, LEGACY_IMAGE_KEY, "liquifyBackgroundChange");
+  var artist = createSelection(ARTIST_LIBRARY_SELECTED_KEY, LEGACY_ARTIST_IMAGE_KEY, "liquifyArtistBackgroundChange");
+  function librarySelectedKey(target) {
+    return target === "artist" ? artist.key : background.key;
+  }
   function getLibraryUrl() {
-    return currentUrl;
+    return background.url();
   }
-  function revoke() {
-    if (currentUrl && currentUrl.startsWith("blob:")) URL.revokeObjectURL(currentUrl);
-    currentUrl = null;
+  function isLibraryVideo() {
+    return background.isVideo();
   }
-  async function refreshSelected() {
-    const id = localStorage.getItem(LIBRARY_SELECTED_KEY) || "";
-    if (!id) {
-      revoke();
-      currentId = "";
-      currentUrl = localStorage.getItem(LEGACY_IMAGE_KEY) || null;
-      window.dispatchEvent(new Event("liquifyBackgroundChange"));
-      return;
-    }
-    if (id === currentId && currentUrl) return;
-    try {
-      const entry = await tx("readonly", (s2) => s2.get(id));
-      revoke();
-      currentId = id;
-      currentUrl = entry?.blob ? URL.createObjectURL(entry.blob) : null;
-    } catch {
-      revoke();
-      currentId = "";
-    }
-    window.dispatchEvent(new Event("liquifyBackgroundChange"));
+  function getArtistLibraryUrl() {
+    return artist.url();
   }
-  function selectImage(id) {
-    localStorage.setItem(LIBRARY_SELECTED_KEY, id);
-    void refreshSelected();
+  function selectImage(id, target = "background") {
+    (target === "artist" ? artist : background).select(id);
   }
   function ensureLibraryApplied() {
-    void refreshSelected();
+    void background.refresh();
+  }
+  function ensureArtistLibraryApplied() {
+    void artist.refresh();
+  }
+
+  // src/settings/features/color.ts
+  function parseColor(value) {
+    const text = value.trim();
+    const hex2 = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
+    if (hex2) {
+      const digits = hex2[1].length === 3 ? hex2[1].replace(/./g, "$&$&") : hex2[1];
+      return [0, 2, 4].map((i2) => parseInt(digits.slice(i2, i2 + 2), 16));
+    }
+    const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(text);
+    return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])] : null;
+  }
+  function toCss([r, g2, b2]) {
+    return `rgb(${Math.round(r)},${Math.round(g2)},${Math.round(b2)})`;
+  }
+  function readableTextOn(color2) {
+    const luminance = relativeLuminance(color2);
+    const againstBlack = (luminance + 0.05) / 0.05;
+    const againstWhite = 1.05 / (luminance + 0.05);
+    return againstBlack >= againstWhite ? "#000" : "#fff";
+  }
+  function harmonize(color2, saturation, lightness) {
+    const { l, c: c2, h: h2 } = toOklch(color2);
+    const chroma = c2 < 0.035 ? c2 : clamp(c2 * 1.15, 0.1, 0.2);
+    const tone = clamp(0.7 + (l - 0.6) * 0.3, 0.6, 0.8);
+    return fromOklch({
+      l: clamp(tone * lightness, 0.15, 0.97),
+      c: clamp(chroma * saturation, 0, 0.37),
+      h: h2
+    });
+  }
+  function toOklab([r, g2, b2]) {
+    const lr = toLinear(r);
+    const lg = toLinear(g2);
+    const lb = toLinear(b2);
+    const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+    const m2 = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+    const s2 = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+    return [
+      0.2104542553 * l + 0.793617785 * m2 - 0.0040720468 * s2,
+      1.9779984951 * l - 2.428592205 * m2 + 0.4505937099 * s2,
+      0.0259040371 * l + 0.7827717662 * m2 - 0.808675766 * s2
+    ];
+  }
+  function fromOklab([l, a, b2]) {
+    return fromOklch({ l, c: Math.hypot(a, b2), h: Math.atan2(b2, a) });
+  }
+  function toOklch(color2) {
+    const [l, a, b2] = toOklab(color2);
+    return { l, c: Math.hypot(a, b2), h: Math.atan2(b2, a) };
+  }
+  function fromOklch({ l, c: c2, h: h2 }) {
+    let low = 0;
+    let high = c2;
+    let linear = oklchToLinear(l, high, h2);
+    if (!inGamut(linear)) {
+      for (let step = 0; step < 16; step++) {
+        const mid = (low + high) / 2;
+        if (inGamut(oklchToLinear(l, mid, h2))) low = mid;
+        else high = mid;
+      }
+      linear = oklchToLinear(l, low, h2);
+    }
+    return linear.map((channel) => fromLinear(clamp(channel, 0, 1)));
+  }
+  function oklchToLinear(lightness, chroma, hue) {
+    const a = chroma * Math.cos(hue);
+    const b2 = chroma * Math.sin(hue);
+    const l = (lightness + 0.3963377774 * a + 0.2158037573 * b2) ** 3;
+    const m2 = (lightness - 0.1055613458 * a - 0.0638541728 * b2) ** 3;
+    const s2 = (lightness - 0.0894841775 * a - 1.291485548 * b2) ** 3;
+    return [
+      4.0767416621 * l - 3.3077115913 * m2 + 0.2309699292 * s2,
+      -1.2684380046 * l + 2.6097574011 * m2 - 0.3413193965 * s2,
+      -0.0041960863 * l - 0.7034186147 * m2 + 1.707614701 * s2
+    ];
+  }
+  function inGamut(linear) {
+    return linear.every((channel) => channel >= -1e-4 && channel <= 1.0001);
+  }
+  function relativeLuminance([r, g2, b2]) {
+    return 0.2126 * toLinear(r) + 0.7152 * toLinear(g2) + 0.0722 * toLinear(b2);
+  }
+  function toLinear(channel) {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  }
+  function fromLinear(value) {
+    return 255 * (value <= 31308e-7 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055);
+  }
+
+  // src/settings/features/accentColor.ts
+  var SAMPLE_SIZE = 40;
+  var HUE_BUCKETS = 30;
+  var MIN_ALPHA = 128;
+  var MIN_VIVID_SHARE = 1e-3;
+  var PALETTE_KEYS = ["raw", "light", "dark"];
+  async function sampleImageColor(url) {
+    const bitmap = await loadBitmap(url);
+    const pixels = bitmap ? readPixels(bitmap) : null;
+    return pixels ? dominantColor(pixels) : null;
+  }
+  async function paletteColor(trackUri) {
+    if (!trackUri) return null;
+    try {
+      const palette = await host.Colors?.extract?.(trackUri);
+      for (const key of PALETTE_KEYS) {
+        const color2 = typeof palette?.[key] === "string" ? parseColor(palette[key]) : null;
+        if (color2) return color2;
+      }
+    } catch {
+    }
+    return null;
+  }
+  async function loadBitmap(url) {
+    const options = {
+      resizeWidth: SAMPLE_SIZE,
+      resizeHeight: SAMPLE_SIZE,
+      resizeQuality: "medium"
+    };
+    try {
+      const response = await fetch(url, { mode: "cors", credentials: "omit" });
+      if (response.ok) return await createImageBitmap(await response.blob(), options);
+    } catch {
+    }
+    const image = await loadImage(url);
+    if (!image) return null;
+    try {
+      return await createImageBitmap(image, options);
+    } catch {
+      return null;
+    }
+  }
+  function loadImage(url) {
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = url;
+    });
+  }
+  function readPixels(bitmap) {
+    const canvas2 = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas2.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    try {
+      return context.getImageData(0, 0, canvas2.width, canvas2.height).data;
+    } catch {
+      return null;
+    }
+  }
+  function dominantColor(pixels) {
+    const hues = Array.from({ length: HUE_BUCKETS }, emptyBucket);
+    const overall = emptyBucket();
+    for (let i2 = 0; i2 < pixels.length; i2 += 4) {
+      if (pixels[i2 + 3] < MIN_ALPHA) continue;
+      const lab = toOklab([pixels[i2], pixels[i2 + 1], pixels[i2 + 2]]);
+      addTo(overall, 1, lab);
+      const chroma = Math.hypot(lab[1], lab[2]);
+      const weight = chroma * chroma * toneWeight(lab[0]);
+      if (weight > 0) addTo(hues[hueIndex(lab)], weight, lab);
+    }
+    const vivid = strongestHue(hues);
+    const isVivid = vivid.weight > overall.weight * MIN_VIVID_SHARE;
+    return fromOklab(meanOf(isVivid ? vivid : overall));
+  }
+  function strongestHue(hues) {
+    let strongest = emptyBucket();
+    for (let index = 0; index < HUE_BUCKETS; index++) {
+      const neighbourhood = [-1, 0, 1].map((offset) => hues[(index + offset + HUE_BUCKETS) % HUE_BUCKETS]).reduce(merge, emptyBucket());
+      if (neighbourhood.weight > strongest.weight) strongest = neighbourhood;
+    }
+    return strongest;
+  }
+  function toneWeight(lightness) {
+    return clamp(1 - Math.abs(lightness - 0.65) / 0.45, 0, 1);
+  }
+  function hueIndex([, a, b2]) {
+    const turn = (Math.atan2(b2, a) / (2 * Math.PI) + 1) % 1;
+    return Math.min(HUE_BUCKETS - 1, Math.floor(turn * HUE_BUCKETS));
+  }
+  function emptyBucket() {
+    return { weight: 0, l: 0, a: 0, b: 0 };
+  }
+  function addTo(bucket, weight, [l, a, b2]) {
+    bucket.weight += weight;
+    bucket.l += l * weight;
+    bucket.a += a * weight;
+    bucket.b += b2 * weight;
+  }
+  function merge(total, bucket) {
+    return {
+      weight: total.weight + bucket.weight,
+      l: total.l + bucket.l,
+      a: total.a + bucket.a,
+      b: total.b + bucket.b
+    };
+  }
+  function meanOf(bucket) {
+    const weight = bucket.weight || 1;
+    return [bucket.l / weight, bucket.a / weight, bucket.b / weight];
+  }
+
+  // src/settings/features/accent.ts
+  var STORAGE = {
+    mode: "liquify-accent-mode",
+    custom: "liquify-custom-color",
+    source: "liquify-accent-source",
+    saturation: "liquify-accent-sat-boost",
+    lightness: "liquify-accent-light-boost"
+  };
+  var DEFAULTS = {
+    mode: "dynamic",
+    custom: "#1DB954",
+    source: "background",
+    saturation: 17,
+    lightness: 11
+  };
+  var SPOTIFY_GREEN = [30, 215, 96];
+  var CACHE_LIMIT = 48;
+  var STYLE_ID2 = "liquify-accent-style";
+  var READY_EVENT = "liquifyAccentColorReady";
+  var SPOTIFY_CANVAS_GREEN = /^rgba?\(11%, 73%, 33%(?:, ([\d.]+%?))?\)$/;
+  var SPOTIFY_CANVASES = ".x-settings-equalizerPanelCanvas";
+  var BUSY_ANIMATIONS = ".liquify-player-icon.is-skipping";
+  var BUSY_RETRY_MS = 120;
+  var ACCENT_CSS = `
+  .encore-dark-theme,
+  .encore-base-set,
+  .encore-inverted-set,
+  .encore-inverted-dark-set,
+  .encore-muted-accent-set,
+  .encore-app-frame-set {
+    --text-bright-accent: var(--liquify-accent) !important;
+    --essential-bright-accent: var(--liquify-accent) !important;
+    --text-positive: var(--liquify-accent) !important;
+    --essential-positive: var(--liquify-accent) !important;
+  }
+
+  .encore-bright-accent-set,
+  .encore-positive-set,
+  :is(.e-10860-button-primary__inner, .e-101040-button-primary__inner),
+  :is(.e-10860-legacy-chip__inner--selected, .e-101040-legacy-chip__inner--selected),
+  .ROfvcnNlxs6JfVH_rwuP [class*="-set"],
+  .xVXuIjA9EC0vhgBkCebt {
+    --background-base: var(--liquify-accent) !important;
+    --background-highlight: var(--liquify-accent) !important;
+    --background-press: var(--liquify-accent) !important;
+    --background-elevated-base: var(--liquify-accent) !important;
+    --background-elevated-highlight: var(--liquify-accent) !important;
+    --background-elevated-press: var(--liquify-accent) !important;
+    --background-tinted-base: var(--liquify-accent) !important;
+    --background-tinted-highlight: var(--liquify-accent) !important;
+    --background-tinted-press: var(--liquify-accent) !important;
+    --decorative-subdued: var(--liquify-accent) !important;
+    --text-base: var(--liquify-on-accent) !important;
+  }
+
+  .progress-bar {
+    --is-active-fg-color: var(--liquify-accent) !important;
+  }
+
+  .main-contextMenu-menuItemButton[role="menuitemradio"][aria-checked="true"],
+  .oiXDXjOV8uGz9xqtXOX0,
+  .sodBS5DwlenOKgjOJ6yN,
+  ._TG8k3eXXLkGbQ0UvRsu,
+  .gCrpEv9v4Ys5hFfpLSzj:hover,
+  .main-genericButton-button.main-genericButton-buttonActive,
+  .oBOm_zADJabz8t7cxZKa,
+  .cQ6_F8DdHO2G58RcKiAC,
+  .H1DiWdN8wxz7SJd6u0qB button > svg,
+  .jbXAJSMf8x8AAsj1HGlD,
+  .nav-link.nav-link.nav-link:hover,
+  .nav-link.nav-link.nav-link:focus,
+  .bottom-link.bottom-link.bottom-link:hover,
+  .footer--full .bottom-link--small.bottom-link--small.bottom-link--small:hover,
+  .footer--full .bottom-button.bottom-button.bottom-button:hover,
+  .footer--full .bottom-button.bottom-button.bottom-button span:hover,
+  .x-settings-zoomButtonIcon[data-selected="true"],
+  .ll8yckc2gXgpmL3jyAnc .dw8OGm5aUYYy8i0MtVly,
+  .CDEzy64vbiIOxCrXhaK6.Sz5qb6J6p7kdGajxuIzD .DCIAhExFiXeTsHrcU1IL,
+  .srWjKiIJaRkt41AsZluQ.NS0ylkbcmzfCwaHiPs_q .X9kLmfBS4n9c4182e7dO,
+  .FgDXOXUPNW52mviPfMEp.Zb4Exze4HiVZ2jMxA4zh,
+  .bKEhfxRlDp0lshCklPj4,
+  .Gno_6Oax78goKeHdKbM1,
+  .iM9i0_UuOL3gO1EdOUXv,
+  .Lh8zwGVBO7koPfxXCZ3e {
+    color: var(--liquify-accent) !important;
+  }
+
+  .p33yChVb9wlXzbQTPRxi,
+  .LOqkT7y7zaLGQ1ljCnbX {
+    border-bottom-color: var(--liquify-accent) !important;
+  }
+
+  ._TG8k3eXXLkGbQ0UvRsu {
+    border-color: var(--liquify-accent) !important;
+  }
+
+  .xv7LCaMR_vWH_rO6npSg:focus-visible {
+    outline-color: var(--liquify-accent) !important;
+  }
+
+  .V_vCWglT6t2SBC1_Cu4a {
+    stroke: var(--liquify-accent) !important;
+  }
+
+  .NE4yAlqQDoSWgZD0pp36 [id*="-green"] stop {
+    stop-color: var(--liquify-accent) !important;
+  }
+
+  .NE4yAlqQDoSWgZD0pp36 circle[stroke^="#1ED7" i] {
+    stroke: var(--liquify-accent) !important;
+  }
+
+  .xVXuIjA9EC0vhgBkCebt,
+  :is(.e-10860-chip-clear, .e-101040-chip-clear),
+  .hJaHs3y_Xq6JdoHwJDZA,
+  .LG6DAKWydhvZuZ7HhHfL,
+  .gpCYVSooVl6Jo7VWniPJ,
+  .KGLeC07fonh81Z2MeCMY,
+  ._TG8k3eXXLkGbQ0UvRsu::after,
+  .main-genericButton-button.main-genericButton-buttonActiveDot::after,
+  input:checked ~ .x-toggle-indicatorWrapper,
+  .pKI15pBUd31t0xpR9bub,
+  .d1OekHbtrOgyuAV6E5U9[aria-checked="true"],
+  .O4nOeARG2f4ThnHC5zX1 .cVEwXx8MP4bruicj2OLj,
+  .wwpHnf5b7b0XB8cTEg_W:active {
+    background-color: var(--liquify-accent) !important;
+    color: var(--liquify-on-accent) !important;
+  }
+
+  .Gf9V3C4X_WPPfvjwXujC .gSipbKMQml_CRoFTzbDP:hover {
+    background: color-mix(in srgb, var(--liquify-accent) 8%, transparent) !important;
+  }
+
+  .Gf9V3C4X_WPPfvjwXujC .gSipbKMQml_CRoFTzbDP:active {
+    background: color-mix(in srgb, var(--liquify-accent) 12%, transparent) !important;
+  }
+
+  .FqiWi154c3cJkEYX_2ap {
+    background: radial-gradient(
+      82.95% 283.44% at 50% -160.29%,
+      color-mix(in srgb, var(--liquify-accent) 30%, transparent) 0%,
+      var(--gradient-color-bottom) 100%
+    ) !important;
+  }
+
+  img[src*="equaliser-animated-green"],
+  img[src*="equaliser-green"] {
+    object-position: -100vw 0;
+    background-color: var(--liquify-accent);
+    mask: url("images/equaliser-animated-green.gif") center / contain no-repeat;
+  }
+
+  img[src*="equaliser-green.svg"] {
+    mask-image: url("images/equaliser-green.svg");
+  }
+`;
+  var sampledColors = /* @__PURE__ */ new Map();
+  var writtenVariables = /* @__PURE__ */ new Map();
+  var images = { backdrop: null, cover: null };
+  var requestedImage = null;
+  var dynamicBase = null;
+  var activeColor = SPOTIFY_GREEN;
+  var deferredRender = 0;
+  function startAccent() {
+    updateStyle(STYLE_ID2, ACCENT_CSS);
+    recolorSpotifyCanvases();
+    render();
+  }
+  function syncAccent(backdrop, cover2) {
+    images = { backdrop, cover: cover2 };
+    void resolveDynamicBase();
+  }
+  function refreshAccent() {
+    requestedImage = null;
+    render();
+    void resolveDynamicBase();
+  }
+  function selectAccentMode(mode) {
+    localStorage.setItem(STORAGE.mode, mode);
+    render();
+  }
+  function selectCustomAccent(color2) {
+    localStorage.setItem(STORAGE.custom, color2);
+    render();
+  }
+  function selectAccentSource(source) {
+    localStorage.setItem(STORAGE.source, source);
+    void resolveDynamicBase();
+  }
+  function setAccentSaturation(value) {
+    localStorage.setItem(STORAGE.saturation, String(value));
+    render();
+  }
+  function setAccentLightness(value) {
+    localStorage.setItem(STORAGE.lightness, String(value));
+    render();
+  }
+  function resetAccent() {
+    Object.values(STORAGE).forEach((key) => localStorage.removeItem(key));
+    refreshAccent();
+  }
+  function applyGlowAccent(color2) {
+    document.documentElement.style.setProperty("--liquify-glow-accent", color2);
+    localStorage.setItem("liquify-glow-mode", "custom");
+    localStorage.setItem("liquify-glow-color", color2);
+  }
+  function resetGlowAccentToDefault() {
+    document.documentElement.style.setProperty("--liquify-glow-accent", "var(--accent-color)");
+    localStorage.setItem("liquify-glow-mode", "default");
+  }
+  function render() {
+    window.clearTimeout(deferredRender);
+    if (document.querySelector(BUSY_ANIMATIONS)) {
+      deferredRender = window.setTimeout(render, BUSY_RETRY_MS);
+      return;
+    }
+    const dynamic = dynamicBase ? harmonize(dynamicBase, saturationFactor(), lightnessFactor()) : SPOTIFY_GREEN;
+    const accent = activeAccent(dynamic);
+    activeColor = accent;
+    const dynamicChanged = writeVariable("--accent-color", toCss(dynamic));
+    if (writeVariable("--liquify-accent", toCss(accent))) redrawSpotifyCanvases();
+    writeVariable("--liquify-on-accent", readableTextOn(accent));
+    if (dynamicChanged) window.dispatchEvent(new Event(READY_EVENT));
+  }
+  function activeAccent(dynamic) {
+    const mode = localStorage.getItem(STORAGE.mode) || DEFAULTS.mode;
+    if (mode === "dynamic") return dynamic;
+    if (mode === "custom") return parseColor(localStorage.getItem(STORAGE.custom) || DEFAULTS.custom) ?? SPOTIFY_GREEN;
+    return SPOTIFY_GREEN;
+  }
+  function saturationFactor() {
+    return readNum(STORAGE.saturation, DEFAULTS.saturation) / DEFAULTS.saturation;
+  }
+  function lightnessFactor() {
+    return readNum(STORAGE.lightness, DEFAULTS.lightness) / DEFAULTS.lightness;
+  }
+  async function resolveDynamicBase() {
+    const image = accentImage();
+    if (!image || image === requestedImage) return;
+    requestedImage = image;
+    const color2 = await colorOf(image);
+    if (image !== requestedImage) return;
+    dynamicBase = color2;
+    render();
+  }
+  function accentImage() {
+    const source = localStorage.getItem(STORAGE.source) || DEFAULTS.source;
+    return source === "cover" ? images.cover : images.backdrop ?? images.cover;
+  }
+  async function colorOf(image) {
+    const cached = sampledColors.get(image);
+    if (cached) return cached;
+    const sampled = await sampleImageColor(image);
+    if (sampled) {
+      remember(image, sampled);
+      return sampled;
+    }
+    const cover2 = images.cover && images.cover !== image ? await sampleImageColor(images.cover) : null;
+    return cover2 ?? await paletteColor(host.Player?.track?.uri) ?? SPOTIFY_GREEN;
+  }
+  function remember(image, color2) {
+    if (sampledColors.size >= CACHE_LIMIT) sampledColors.delete(sampledColors.keys().next().value);
+    sampledColors.set(image, color2);
+  }
+  function recolorSpotifyCanvases() {
+    const strokeStyle = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "strokeStyle");
+    if (!strokeStyle?.set) return;
+    patchDescriptor(CanvasRenderingContext2D.prototype, "strokeStyle", {
+      ...strokeStyle,
+      set(value) {
+        strokeStyle.set.call(this, typeof value === "string" ? canvasAccent(value) : value);
+      }
+    });
+    const addColorStop = CanvasGradient.prototype.addColorStop;
+    patch(CanvasGradient.prototype, "addColorStop", function(offset, color2) {
+      addColorStop.call(this, offset, canvasAccent(color2));
+    });
+  }
+  function redrawSpotifyCanvases() {
+    document.querySelectorAll(SPOTIFY_CANVASES).forEach((canvas2) => {
+      canvas2.style.width = "calc(100% - 1px)";
+      requestAnimationFrame(() => requestAnimationFrame(() => canvas2.style.removeProperty("width")));
+    });
+  }
+  function canvasAccent(color2) {
+    const match = SPOTIFY_CANVAS_GREEN.exec(color2);
+    if (!match) return color2;
+    const [r, g2, b2] = activeColor.map(Math.round);
+    return `rgba(${r}, ${g2}, ${b2}, ${match[1] ?? 1})`;
+  }
+  function writeVariable(name, value) {
+    if (writtenVariables.get(name) === value) return false;
+    writtenVariables.set(name, value);
+    document.documentElement.style.setProperty(name, value);
+    return true;
   }
 
   // src/background.ts
-  var FALLBACK_COLOR = "rgb(30,215,96)";
   var EMPTY_BACKDROP = "linear-gradient(135deg, rgb(32,32,38) 0%, rgb(20,20,25) 50%, rgb(26,23,33) 100%)";
   function cssImage(source) {
     return source.startsWith("linear-gradient(") ? source : `url("${source}")`;
   }
-  var UNSAMPLEABLE = "liquify:unsampleable";
+  var VIDEO_CLASS = "liquify-bg-video";
+  var posters = /* @__PURE__ */ new Map();
+  var postersPending = /* @__PURE__ */ new Set();
+  function posterOf(url) {
+    const ready = posters.get(url);
+    if (ready) return ready;
+    if (postersPending.has(url)) return null;
+    postersPending.add(url);
+    const video = document.createElement("video");
+    video.muted = true;
+    video.preload = "auto";
+    const done = (poster) => {
+      postersPending.delete(url);
+      video.removeAttribute("src");
+      video.load();
+      if (!poster) return;
+      posters.set(url, poster);
+      window.dispatchEvent(new Event("liquifyBackgroundChange"));
+    };
+    video.addEventListener("loadeddata", () => {
+      video.currentTime = Math.min(1, (video.duration || 0) / 2);
+    }, { once: true });
+    video.addEventListener("seeked", () => {
+      try {
+        const canvas2 = document.createElement("canvas");
+        canvas2.width = 64;
+        canvas2.height = 64;
+        canvas2.getContext("2d")?.drawImage(video, 0, 0, 64, 64);
+        done(canvas2.toDataURL("image/jpeg", 0.8));
+      } catch {
+        done("");
+      }
+    }, { once: true });
+    video.addEventListener("error", () => done(""), { once: true });
+    video.src = url;
+    return null;
+  }
+  var videosReady = /* @__PURE__ */ new Set();
+  function whenVideoReady(url) {
+    return new Promise((resolve) => {
+      const video = document.createElement("video");
+      video.muted = true;
+      video.preload = "auto";
+      const end = () => {
+        videosReady.add(url);
+        video.removeAttribute("src");
+        video.load();
+        resolve();
+      };
+      video.addEventListener("loadeddata", end, { once: true });
+      video.addEventListener("error", end, { once: true });
+      video.src = url;
+    });
+  }
+  function setMedia(el, media) {
+    let video = el.querySelector(`:scope > video.${VIDEO_CLASS}`);
+    if (media.video) {
+      el.style.backgroundImage = "none";
+      if (!video) {
+        video = document.createElement("video");
+        video.className = VIDEO_CLASS;
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        el.appendChild(video);
+      }
+      if (video.getAttribute("src") !== media.video) video.src = media.video;
+      return;
+    }
+    if (video) {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      video.remove();
+    }
+    el.style.backgroundImage = media.image;
+  }
+  function playMedia(el, on) {
+    const video = el.querySelector(`:scope > video.${VIDEO_CLASS}`);
+    if (!video) return;
+    if (on) void video.play().catch(() => {
+    });
+    else video.pause();
+  }
   var IMAGE_SIZE_UPGRADES = {
-    // Album / track art: 64 and 300 → 640.
     ab67616d00004851: "ab67616d0000b273",
     ab67616d00001e02: "ab67616d0000b273",
-    // Artist images: 160 and 320 → 640.
     ab6761610000f178: "ab6761610000e5eb",
     ab67616100005174: "ab6761610000e5eb",
-    // Playlist mosaics: 300 → 640.
     ab67706c0000da84: "ab67706c0000bebb"
   };
   function upgradeImageSize(url) {
@@ -1434,17 +1855,18 @@
     const settle = (url) => {
       coverPending.delete(base);
       coverSize.set(base, url);
-      if (base === baseCoverUrlOf(Spicetify.Player?.data?.item)) {
+      if (base === baseCoverUrlOf(host.Player?.track)) {
         window.dispatchEvent(new Event("liquifyBackgroundChange"));
       }
     };
-    probe.onload = () => settle(big);
+    probe.onload = () => probe.decode().catch(() => {
+    }).then(() => settle(big));
     probe.onerror = () => settle(base);
     probe.src = big;
   }
   function baseCoverUrlOf(item) {
-    const meta = (item?.contextTrack || item)?.metadata;
-    const raw = meta?.image_xlarge_url || meta?.image_large_url || meta?.image_url || meta?.image_small_url;
+    const meta = item?.metadata;
+    const raw = meta?.image_xlarge_url || meta?.image_large_url || meta?.image_url || meta?.image_small_url || item?.image;
     if (!raw) return null;
     const url = String(raw).replace("spotify:image:", "https://i.scdn.co/image/");
     return isHiResCoverOn() ? upgradeImageSize(url) : url;
@@ -1455,21 +1877,19 @@
     return big === base ? null : big;
   }
   function getCoverUrl() {
-    const base = baseCoverUrlOf(Spicetify.Player?.data?.item);
+    const base = baseCoverUrlOf(host.Player?.track);
     if (!base) return null;
     const big = bigCoverUrlOf(base);
     if (!big) return base;
     const settled = coverSize.get(base);
     if (settled) return settled;
     resolveBigCover(base, big);
-    return null;
+    return base;
   }
+  var coverIdOf = (image) => image.match(/\/image\/ab67616d0000[0-9a-f]{4}([0-9a-f]{24})/i)?.[1] || image;
   function prefetchNeighbourCovers() {
-    const queue = Spicetify.Queue || Spicetify.Platform?.PlayerAPI?._queue || {};
-    const around = [
-      ...(queue.nextTracks || queue.next_tracks || []).slice(0, 2),
-      ...(queue.prevTracks || queue.prev_tracks || []).slice(-1)
-    ];
+    const queue = host.Queue || {};
+    const around = [...(queue.next || []).slice(0, 2), ...(queue.previous || []).slice(-1)];
     for (const track of around) {
       const base = baseCoverUrlOf(track);
       if (!base || coverSize.has(base)) continue;
@@ -1477,166 +1897,115 @@
       if (big) resolveBigCover(base, big);
     }
   }
-  var MAX_SAMPLE_PIXELS = 128 * 128;
-  async function averageColorOf(img) {
-    try {
-      await img.decode().catch(() => {
-      });
-      const scale = Math.min(1, Math.sqrt(MAX_SAMPLE_PIXELS / (img.width * img.height)));
-      const width = Math.max(1, Math.round(img.width * scale));
-      const height = Math.max(1, Math.round(img.height * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) return null;
-      ctx.drawImage(img, 0, 0, width, height);
-      const data = ctx.getImageData(0, 0, width, height).data;
-      let r = 0;
-      let g2 = 0;
-      let b2 = 0;
-      let count = 0;
-      for (let i2 = 0; i2 < data.length; i2 += 4) {
-        r += data[i2];
-        g2 += data[i2 + 1];
-        b2 += data[i2 + 2];
-        count++;
-      }
-      if (!count) return null;
-      return `rgb(${Math.round(r / count)},${Math.round(g2 / count)},${Math.round(b2 / count)})`;
-    } catch {
-      return null;
+  var DECODED_KEEP = 8;
+  var decoded = /* @__PURE__ */ new Map();
+  var decoding = /* @__PURE__ */ new Map();
+  function whenDecoded(url) {
+    const ready = decoded.get(url);
+    if (ready) {
+      decoded.delete(url);
+      decoded.set(url, ready);
+      return Promise.resolve();
     }
-  }
-  function loadImage(url, anonymous) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      if (anonymous) img.crossOrigin = "Anonymous";
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = url;
+    let pending2 = decoding.get(url);
+    if (pending2) return pending2;
+    const img = new Image();
+    img.src = url;
+    pending2 = img.decode().catch(() => {
+    }).then(() => {
+      decoding.delete(url);
+      decoded.set(url, img);
+      while (decoded.size > DECODED_KEEP) decoded.delete(decoded.keys().next().value);
     });
+    decoding.set(url, pending2);
+    return pending2;
   }
-  async function getDominantColor(url) {
-    if (!url) return null;
-    if (/^https?:/i.test(url)) {
-      const cors = await loadImage(url, true);
-      if (cors) {
-        const color = await averageColorOf(cors);
-        if (color) return color;
-      }
-    }
-    const plain = await loadImage(url, false);
-    return plain ? await averageColorOf(plain) : null;
-  }
-  function hexToRgbString(hex) {
-    const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-    if (!match) return null;
-    const value = parseInt(match[1], 16);
-    return `rgb(${value >> 16 & 255},${value >> 8 & 255},${value & 255})`;
-  }
-  async function getPaletteColor(uri) {
-    if (!uri) return null;
-    try {
-      const palette = await Spicetify.colorExtractor?.(uri);
-      for (const key of ["VIBRANT", "PROMINENT", "LIGHT_VIBRANT", "DESATURATED"]) {
-        const hex = palette?.[key];
-        if (typeof hex === "string" && hex) {
-          const rgb = hexToRgbString(hex);
-          if (rgb) return rgb;
+  function crossfader(bottom, top) {
+    let shown = null;
+    let busy = null;
+    let queued = null;
+    const set = (els, on) => els.forEach((el) => {
+      el.classList.toggle("active", on);
+      playMedia(el, on);
+    });
+    function after(el, then) {
+      const ctl = new AbortController();
+      busy = ctl;
+      const finish = () => {
+        if (busy !== ctl) return;
+        ctl.abort();
+        busy = null;
+        then();
+        if (queued !== null) {
+          const media = queued;
+          queued = null;
+          show(media);
         }
+      };
+      void getComputedStyle(el).opacity;
+      const fading = el.getAnimations().some((anim) => anim instanceof CSSTransition && anim.transitionProperty === "opacity");
+      if (!fading) return finish();
+      const onEnd = (e) => {
+        if (e.target === el && e.propertyName === "opacity") finish();
+      };
+      el.addEventListener("transitionend", onEnd, { signal: ctl.signal });
+      el.addEventListener("transitioncancel", onEnd, { signal: ctl.signal });
+    }
+    function show(media) {
+      if (busy) {
+        queued = media;
+        return;
       }
-    } catch {
-    }
-    return null;
-  }
-  async function resolveAccentColor(sourceUrl, fallbackUrl) {
-    const direct = await getDominantColor(sourceUrl);
-    if (direct) return direct;
-    if (fallbackUrl && fallbackUrl !== sourceUrl) {
-      const cover2 = await getDominantColor(fallbackUrl);
-      if (cover2) return cover2;
-    }
-    const palette = await getPaletteColor(Spicetify.Player?.data?.item?.uri ?? null);
-    if (palette) return palette;
-    return FALLBACK_COLOR;
-  }
-  function enhanceColor(rgb, saturationBoost = 2, lightnessBoost = 1.3) {
-    const parts = rgb.match(/\d+/g);
-    if (!parts || parts.length < 3) return rgb;
-    const [r, g2, b2] = parts.map(Number);
-    const r1 = r / 255;
-    const g1 = g2 / 255;
-    const b1 = b2 / 255;
-    const max = Math.max(r1, g1, b1);
-    const min = Math.min(r1, g1, b1);
-    let h2 = 0;
-    let s2 = 0;
-    let l = (max + min) / 2;
-    if (max !== min) {
-      const d2 = max - min;
-      s2 = l > 0.5 ? d2 / (2 - max - min) : d2 / (max + min);
-      switch (max) {
-        case r1:
-          h2 = (g1 - b1) / d2 + (g1 < b1 ? 6 : 0);
-          break;
-        case g1:
-          h2 = (b1 - r1) / d2 + 2;
-          break;
-        case b1:
-          h2 = (r1 - g1) / d2 + 4;
-          break;
+      const prev = shown;
+      const next = prev === bottom ? top : bottom;
+      shown = next;
+      next.forEach((el) => setMedia(el, media));
+      if (!prev) {
+        set(next, true);
+        after(next[0], () => {
+        });
+      } else if (next === top) {
+        set(next, true);
+        after(top[0], () => set(prev, false));
+      } else {
+        next.forEach((el) => {
+          el.style.transition = "none";
+        });
+        set(next, true);
+        void next[0].offsetWidth;
+        next.forEach((el) => {
+          el.style.transition = "";
+        });
+        set(prev, false);
+        after(top[0], () => {
+        });
       }
-      h2 /= 6;
     }
-    s2 = Math.min(s2 * saturationBoost, 1);
-    l = Math.min(l * lightnessBoost, 1);
-    const hue2rgb = (p2, q2, t) => {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      if (t < 1 / 6) return p2 + (q2 - p2) * 6 * t;
-      if (t < 1 / 2) return q2;
-      if (t < 2 / 3) return p2 + (q2 - p2) * (2 / 3 - t) * 6;
-      return p2;
-    };
-    let r2;
-    let g22;
-    let b22;
-    if (s2 === 0) {
-      r2 = g22 = b22 = l;
-    } else {
-      const q2 = l < 0.5 ? l * (1 + s2) : l + s2 - l * s2;
-      const p2 = 2 * l - q2;
-      r2 = hue2rgb(p2, q2, h2 + 1 / 3);
-      g22 = hue2rgb(p2, q2, h2);
-      b22 = hue2rgb(p2, q2, h2 - 1 / 3);
-    }
-    return `rgb(${Math.round(r2 * 255)},${Math.round(g22 * 255)},${Math.round(b22 * 255)})`;
-  }
-  function readAccentBoosts() {
     return {
-      satBoost: parseInt(localStorage.getItem("liquify-accent-sat-boost") || "17", 10) / 10,
-      lightBoost: parseInt(localStorage.getItem("liquify-accent-light-boost") || "11", 10) / 10
+      show,
+      hide() {
+        busy?.abort();
+        busy = null;
+        queued = null;
+        shown = null;
+        set(bottom, false);
+        set(top, false);
+      }
     };
-  }
-  async function applyAccent(sourceUrl, fallbackUrl) {
-    const { satBoost, lightBoost } = readAccentBoosts();
-    const color = sourceUrl === UNSAMPLEABLE ? FALLBACK_COLOR : await resolveAccentColor(sourceUrl, fallbackUrl);
-    document.documentElement.style.setProperty("--accent-color", enhanceColor(color, satBoost, lightBoost));
-    window.dispatchEvent(new Event("liquifyAccentColorReady"));
   }
   var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function waitFor(get, timeoutMs) {
-    const start2 = Date.now();
+  async function waitFor2(get, timeoutMs) {
+    const start3 = Date.now();
     for (; ; ) {
       const value = get();
       if (value) return value;
-      if (Date.now() - start2 >= timeoutMs) return null;
+      if (Date.now() - start3 >= timeoutMs) return null;
       await sleep2(300);
     }
   }
   async function startBackground() {
-    const root = await waitFor(() => document.querySelector(".Root__top-container"), 3e4);
+    startAccent();
+    const root = await waitFor2(() => document.querySelector(".Root__top-container"), 3e4);
     if (!root) return;
     const layerA = document.createElement("div");
     const layerB = document.createElement("div");
@@ -1663,31 +2032,28 @@
       animatedTilesB.push(tile);
     }
     root.prepend(animatedContainer);
+    const layers = crossfader([layerA], [layerB]);
+    const tiles = crossfader(animatedTilesA, animatedTilesB);
     const hideTiles = () => {
       animatedContainer.classList.remove("active");
-      animatedTilesA.forEach((tile) => tile.classList.remove("active"));
-      animatedTilesB.forEach((tile) => tile.classList.remove("active"));
+      tiles.hide();
     };
-    let useAnimatedA = true;
-    let useA = true;
-    let lastAccentUrl = null;
     let lastRenderKey = null;
+    let lastCoverKey = null;
     const contextCoverCache = /* @__PURE__ */ new Map();
     let resolvingContextUri = null;
     function getContextUri() {
-      const d2 = Spicetify.Player?.data || {};
-      const state = Spicetify.Platform?.PlayerAPI?._state || {};
-      return d2.context?.uri || d2.contextUri || d2.context_uri || state.context?.uri || state.contextUri || state.context_uri || "";
+      return host.Player?.state?.context?.uri || "";
     }
     window.liquifyContextDebug = async () => {
       const cover2 = getCoverUrl();
       return {
         uri: getContextUri(),
-        context: Spicetify.Player?.data?.context,
-        rawCoverUrl: Spicetify.Player?.data?.item?.metadata?.image_url ?? null,
+        context: host.Player?.state?.context,
+        rawCoverUrl: host.Player?.track?.metadata?.image_url ?? null,
         coverUrl: cover2,
-        coverSampledColor: await getDominantColor(cover2),
-        paletteColor: await getPaletteColor(Spicetify.Player?.data?.item?.uri ?? null),
+        coverSampledColor: cover2 ? await sampleImageColor(cover2) : null,
+        paletteColor: await paletteColor(host.Player?.track?.uri ?? null),
         accentSource: localStorage.getItem("liquify-accent-source") || "background"
       };
     };
@@ -1697,14 +2063,14 @@
         return isHiResCoverOn() ? upgradeImageSize(url) : url;
       };
       try {
-        const meta = await Spicetify.Platform?.PlaylistAPI?.getMetadata?.(uri);
+        const meta = await host.Platform?.PlaylistAPI?.getMetadata?.(uri);
         const img = meta?.images?.[0]?.url || meta?.picture || meta?.image;
         if (img) return norm(img);
       } catch {
       }
       try {
         const id = uri.split(":").pop();
-        const res = await Spicetify.CosmosAsync?.get(
+        const res = await host.Http?.get(
           `https://api.spotify.com/v1/playlists/${id}?fields=images`
         );
         const img = res?.images?.[0]?.url;
@@ -1727,46 +2093,44 @@
       }
       return null;
     }
-    function render(kind, image, url) {
+    let wantedKey = null;
+    function render3(kind, image, url, video = false) {
       if (!image) return;
       const engine = getBgEngine();
-      const key = `${kind}|${engine}|${image}`;
+      const key = `${kind}|${engine}|${video ? "video" : "image"}|${image}`;
       if (key === lastRenderKey) return;
+      const viaKawarp = kind === "animated" && engine === "kawarp";
+      if (url && !viaKawarp && (video ? !videosReady.has(url) : !decoded.has(url))) {
+        if (wantedKey === key) return;
+        wantedKey = key;
+        (video ? whenVideoReady(url) : whenDecoded(url)).then(() => {
+          if (wantedKey === key) render3(kind, image, url, video);
+        });
+        return;
+      }
+      wantedKey = null;
       lastRenderKey = key;
-      if (kind === "animated" && engine === "kawarp" && url) {
-        layerA.classList.remove("active");
-        layerB.classList.remove("active");
+      const coverKey = `${kind}|${engine}|${coverIdOf(image)}`;
+      const upgrade = coverKey === lastCoverKey;
+      lastCoverKey = coverKey;
+      if (upgrade && viaKawarp) return;
+      if (viaKawarp && url) {
+        layers.hide();
         hideTiles();
         kawarp.setActive(true);
-        kawarp.show(url);
+        kawarp.show(url, video);
         return;
       }
       kawarp.setActive(false);
+      const media = { image, video: video ? url : null };
       if (kind === "animated") {
-        layerA.classList.remove("active");
-        layerB.classList.remove("active");
+        layers.hide();
         animatedContainer.classList.add("active");
-        const onTiles = useAnimatedA ? animatedTilesA : animatedTilesB;
-        const offTiles = useAnimatedA ? animatedTilesB : animatedTilesA;
-        onTiles.forEach((tile) => {
-          tile.style.backgroundImage = image;
-          tile.classList.add("active");
-        });
-        offTiles.forEach((tile) => tile.classList.remove("active"));
-        useAnimatedA = !useAnimatedA;
+        tiles.show(media);
         return;
       }
       hideTiles();
-      if (useA) {
-        layerA.style.backgroundImage = image;
-        layerA.classList.add("active");
-        layerB.classList.remove("active");
-      } else {
-        layerB.style.backgroundImage = image;
-        layerB.classList.add("active");
-        layerA.classList.remove("active");
-      }
-      useA = !useA;
+      layers.show(media);
     }
     function resolveBackdrop() {
       const bgMode = localStorage.getItem("liquify-bg-mode") || "dynamic";
@@ -1775,11 +2139,11 @@
       const customAnimated = localStorage.getItem("liquify-bg-custom-animated") === "on";
       const customKind = customAnimated ? "animated" : "static";
       const coverUrl = getCoverUrl();
-      const from = (kind, url) => ({ kind, image: url ? cssImage(url) : null, url, sampleUrl: url });
+      const from = (kind, url, video = false) => ({ kind, image: url ? cssImage(url) : null, url, sampleUrl: url && video ? posterOf(url) : url, video });
       let result;
-      if (bgMode === "custom" && customImage) result = from(customKind, customImage);
+      if (bgMode === "custom" && customImage) result = from(customKind, customImage, isLibraryVideo());
       else if (bgMode === "url" && bgUrl) {
-        result = { kind: customKind, image: cssImage(bgUrl), url: bgUrl, sampleUrl: UNSAMPLEABLE };
+        result = { kind: customKind, image: cssImage(bgUrl), url: bgUrl, sampleUrl: null, video: false };
       } else if (bgMode === "playlist") {
         const playlistCover = getResolvedContextCover();
         const isPlaylist = getContextUri().includes(":playlist:");
@@ -1790,30 +2154,14 @@
         result = { ...result, kind: "static" };
       }
       if (!result.image && lastRenderKey === null) {
-        return { kind: "static", image: EMPTY_BACKDROP, url: null, sampleUrl: null };
+        return { kind: "static", image: EMPTY_BACKDROP, url: null, sampleUrl: null, video: false };
       }
       return result;
     }
-    function accentSourceOf(sampleUrl) {
-      const source = localStorage.getItem("liquify-accent-source") || "background";
-      if (source === "cover") return getCoverUrl();
-      if (sampleUrl === UNSAMPLEABLE) return UNSAMPLEABLE;
-      return sampleUrl || getCoverUrl();
-    }
-    async function updateBackgroundAndAccent() {
-      const { kind, image, url, sampleUrl } = resolveBackdrop();
-      render(kind, image, url);
-      const accentUrl = accentSourceOf(sampleUrl);
-      if (accentUrl && accentUrl !== lastAccentUrl) {
-        lastAccentUrl = accentUrl;
-        await applyAccent(accentUrl, getCoverUrl());
-      }
-    }
-    async function updateAccentOnly() {
-      const accentUrl = accentSourceOf(resolveBackdrop().sampleUrl);
-      if (!accentUrl) return;
-      lastAccentUrl = accentUrl;
-      await applyAccent(accentUrl, getCoverUrl());
+    function updateBackgroundAndAccent() {
+      const { kind, image, url, sampleUrl, video } = resolveBackdrop();
+      render3(kind, image, url, video);
+      syncAccent(sampleUrl, baseCoverUrlOf(host.Player?.track));
     }
     updateBackgroundAndAccent();
     window.addEventListener("liquifyBackgroundChange", updateBackgroundAndAccent);
@@ -1821,13 +2169,12 @@
       applyKawarpAppearance();
       kawarp.applyOptions();
     });
-    window.addEventListener("liquifyAccentColorParamsChange", updateAccentOnly);
-    waitFor(
-      () => typeof Spicetify?.Player?.addEventListener === "function" ? Spicetify.Player : null,
+    waitFor2(
+      () => typeof host.Player?.on === "function" ? host.Player : null,
       3e4
-    ).then((player) => {
+    ).then((player3) => {
       try {
-        player?.addEventListener("songchange", () => {
+        player3?.on("track", () => {
           updateBackgroundAndAccent();
           prefetchNeighbourCovers();
         });
@@ -1841,18 +2188,18 @@
 
   // src/popupBounce.ts
   var STORAGE_KEY = "liquify-popup-bounce";
-  var STYLE_ID2 = "liquify-popup-bounce-style";
+  var STYLE_ID3 = "liquify-popup-bounce-style";
   var START_SCALE = 0.86;
   var ENTER_DURATION_MS = 240;
   var ENTER_EASING = "cubic-bezier(0.34, 1.7, 0.64, 1)";
   var EXIT_DURATION_MS = 180;
   var EXIT_EASING = "cubic-bezier(0.8, 0, 0.2, 1)";
   var EXIT_FADE_MS = 150;
-  var BASE_CLASS = "liquify-popup-bounce";
-  var START_CLASS = "liquify-popup-bounce--start";
-  var RUN_CLASS = "liquify-popup-bounce--run";
+  var BASE_CLASS = "liquify-popup-bouncing";
+  var START_CLASS = "liquify-popup-bouncing--start";
+  var RUN_CLASS = "liquify-popup-bouncing--run";
   var CLONE_CLASS = "liquify-popup-clone";
-  var POPUP_SELECTOR = ".l1Ov7CMEDnAqk63BPZvI, .WwpyuVjaoJUdGwq5SfNQ, .ViRU4WGs4wlDqn0wUPay, .NJh1B8rnlSUlK7sY, .xamNkt5LX9o8aL1q";
+  var POPUP_SELECTOR = ".yp9K_GG6MgsoxKPtPMPE, .w3ZKsZqmWIEYbad3RN9N, .xBwudyWl0JKIQLuT1MCd, .ATzSlFakPhgCcp6m2wgQ";
   var SIZE_CONTAINED = "[data-scroll-size-contained]";
   function isInsideContained(node) {
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
@@ -1860,9 +2207,9 @@
     return !!contained && contained !== el;
   }
   function ensureStyle() {
-    if (document.getElementById(STYLE_ID2)) return;
+    if (document.getElementById(STYLE_ID3)) return;
     const style = document.createElement("style");
-    style.id = STYLE_ID2;
+    style.id = STYLE_ID3;
     style.textContent = `.${BASE_CLASS}{transform-origin:top center;will-change:transform;}.${START_CLASS}{transform:scale(${START_SCALE});}.${RUN_CLASS}{transform:scale(1);transition:transform ${ENTER_DURATION_MS}ms ${ENTER_EASING};}`;
     document.head.appendChild(style);
   }
@@ -1877,7 +2224,7 @@
     const lastBackground = /* @__PURE__ */ new WeakMap();
     function bounceIn(el, triggerBtn) {
       if (!el || !enabled) return;
-      if (triggerBtn?.id === "liquify-settings-btn") return;
+      if (triggerBtn?.id === "liquify-settings-gear-btn") return;
       enterCleanups.get(el)?.();
       el.classList.remove(RUN_CLASS);
       el.classList.add(BASE_CLASS, START_CLASS);
@@ -1886,11 +2233,11 @@
       el.classList.add(RUN_CLASS);
       const done = () => {
         el.removeEventListener("transitionend", done);
-        window.clearTimeout(timer);
+        window.clearTimeout(timer2);
         enterCleanups.delete(el);
         el.classList.remove(BASE_CLASS, START_CLASS, RUN_CLASS);
       };
-      const timer = window.setTimeout(done, ENTER_DURATION_MS + 120);
+      const timer2 = window.setTimeout(done, ENTER_DURATION_MS + 120);
       el.addEventListener("transitionend", done, { once: true });
       enterCleanups.set(el, done);
     }
@@ -1908,13 +2255,14 @@
       s2.width = `${rect.width}px`;
       s2.height = `${rect.height}px`;
       s2.margin = "0";
+      s2.overflow = "hidden";
       s2.pointerEvents = "none";
       s2.zIndex = "10000";
       s2.transformOrigin = "top center";
       s2.transform = "translateY(0) scale(1)";
       s2.opacity = "1";
-      const background = lastBackground.get(el);
-      if (background) s2.backgroundColor = background;
+      const background2 = lastBackground.get(el);
+      if (background2) s2.backgroundColor = background2;
       document.body.appendChild(clone);
       requestAnimationFrame(() => {
         s2.transition = `transform ${EXIT_DURATION_MS}ms ${EXIT_EASING}, opacity ${EXIT_FADE_MS}ms ease-in`;
@@ -1923,10 +2271,10 @@
       });
       const remove = () => {
         clone.removeEventListener("transitionend", remove);
-        window.clearTimeout(timer);
+        window.clearTimeout(timer2);
         clone.remove();
       };
-      const timer = window.setTimeout(remove, EXIT_DURATION_MS + 150);
+      const timer2 = window.setTimeout(remove, EXIT_DURATION_MS + 150);
       clone.addEventListener("transitionend", remove, { once: true });
     }
     const prevVisible = /* @__PURE__ */ new WeakMap();
@@ -2002,18 +2350,15 @@
   // src/settings/runtime/reactRuntime.ts
   var React;
   var ReactDOM;
-  async function awaitSpicetifyReact() {
-    while (!Spicetify?.React || !Spicetify?.ReactDOM) await sleep(200);
-    React = Spicetify.React;
-    ReactDOM = Spicetify.ReactDOM;
+  async function awaitReact() {
+    while (!host.React || !host.ReactDOM) await sleep(200);
+    React = host.React;
+    ReactDOM = host.ReactDOM;
   }
-  async function awaitSpicetifyPlayer(timeoutMs = 1e4) {
-    const start2 = Date.now();
-    const ready = () => {
-      const p2 = Spicetify?.Player;
-      return !!p2 && typeof p2.next === "function" && typeof p2.back === "function" && typeof p2.addEventListener === "function";
-    };
-    while (!ready() && Date.now() - start2 < timeoutMs) await sleep(200);
+  async function awaitPlayer(timeoutMs = 1e4) {
+    const start3 = Date.now();
+    const ready = () => !!host.Player?.service;
+    while (!ready() && Date.now() - start3 < timeoutMs) await sleep(200);
   }
 
   // src/settings/i18n/translations.ts
@@ -2027,6 +2372,9 @@
     addImages: "Add images",
     libraryEmpty: "No images yet. Add some to get started.",
     removeImage: "Remove",
+    mediaLibrary: "Media Library",
+    addMedia: "Add images or videos",
+    mediaEmpty: "No images or videos yet. Add some to get started.",
     enterUrl: "Enter image URL...",
     resetAllSettings: "Reset all Settings",
     searchPlaceholder: "Search settings...",
@@ -2048,7 +2396,10 @@
       playbar: "Vinyl in Playbar:",
       cinema: "Vinyl in Cinema View:",
       miniPlayer: "Vinyl in Mini Player:",
-      speed: "Seconds Per Turn:"
+      speed: "Seconds Per Turn:",
+      grooves: "Grooves:",
+      label: "Record Center:",
+      tonearm: "Tone Arm:"
     },
     kawarp: {
       warp: "Warp Intensity (%):",
@@ -2067,9 +2418,18 @@
     playbarCoverBorderRadius: "Cover Art Border Radius (px):",
     transparentPlayer: "Transparent Player:",
     floatingPlayer: "Floating Player:",
+    playbarBlur: "Playbar Blur (px):",
+    coverFlip: "Flip Cover on Song Change:",
+    npvCoverAnim: "Sidebar Cover Animation:",
+    npvCoverAnimOptions: { swipe: "Swipe", flip: "Flip" },
     connectBar: "Show Connect Bar:",
     compactPlayer: "Compact Player:",
     playerControlIcons: "Use New Player Icons:",
+    playbarEq: "Playbar Equalizer:",
+    lyricsCard: "Show Lyrics Card:",
+    lyricsCardHeight: "Lyrics Card Height:",
+    lyricsCardHeightOptions: { default: "Default", custom: "Custom", fit: "Fit to Sidebar" },
+    lyricsCardCustomHeight: "Custom Card Height (px):",
     progressBarHeight: "Progress & Volume Bar Height (px):",
     progressBarRadius: "Progress & Volume Bar Border Radius (px):",
     progressBarCompat: "Compatibility Mode:",
@@ -2079,8 +2439,14 @@
     themedLyrics: "Themed Lyrics:",
     lyricsFontSize: "Lyrics Font Size (%):",
     lyricsMargin: "Lyrics Margin (px):",
-    transparentWidth: "Window Controls Width (px):",
-    transparentHeight: "Window Controls Height (px):",
+    windowsControls: "Windows Window Controls:",
+    fontPicker: {
+      search: "Search fonts...",
+      all: "All",
+      empty: "No fonts found",
+      spotifyDefault: "Spotify default",
+      categories: { "sans-serif": "Sans Serif", serif: "Serif", display: "Display", handwriting: "Handwriting", monospace: "Monospace" }
+    },
     aria: {
       scrollSectionsLeft: "Scroll sections left",
       scrollSectionsRight: "Scroll sections right",
@@ -2109,8 +2475,10 @@
       progressVolume: "Progress & Volume Bar",
       coverArt: "Cover Art",
       modes: "Modes",
+      visualizer: "Visualizer",
       styling: "Styling",
       translation: "Translation",
+      lyricsCard: "Lyrics Card",
       kawarp: "Animated Background",
       sidebars: "Sidebars",
       typography: "Typography",
@@ -2190,6 +2558,8 @@
       gapToPlayer: "Distance to Player (px):",
       borderRadius: "Border Radius (px):",
       coverBorderRadius: "Cover Border Radius (px):",
+      blur: "Blur (px):",
+      coverFlip: "Flip Cover on Song Change:",
       left: "Left",
       right: "Right"
     },
@@ -2204,7 +2574,7 @@
       accentSource: "Which image the dynamic colors are taken from: whatever the background currently shows (playlist, your own image or URL), or always the song cover.",
       accentSatBoost: "How much to intensify the colors taken from the cover art (Dynamic mode only).",
       accentLightBoost: "How much to brighten the accent taken from the cover art (Dynamic mode only).",
-      background: "Dynamic = blurred current cover, Animated = moving gradient, Playlist = the playlist's image, Custom = your own image, URL = an image link.",
+      background: "Dynamic = blurred current cover, Animated = moving gradient, Playlist = the playlist's image, Custom = your own image or video, URL = an image link.",
       animatedBackground: "Subtly animates the custom, URL or playlist background.",
       hiResCover: "Loads the largest cover the CDN has, so the backdrop stays sharp on a large window. Turn it off to load pictures faster and avoid the delay on a track change.",
       artistBackground: "What to show behind artist pages: the theme default, nothing, your own image, or an image URL.",
@@ -2223,9 +2593,18 @@
       playerWidth: "Default = Spotify's width, Theme = Liquify's width, Custom = set it yourself below.",
       comfyCoverArt: "Enlarges the now-playing cover art in the bottom-left for a comfier look.",
       floatingPlayer: "Detaches the playbar and floats it centered at the bottom, over the content.",
+      playbarBlur: "How strongly the content behind the floating player is blurred.",
+      coverFlip: "Turns the playbar cover over like a card when the song changes, with a slight bounce.",
+      npvCoverAnim: "How the cover in the right sidebar changes with the song: sliding across, flipping like a card, or not animated at all.",
+      vinylGrooves: "Shows the fine grooves pressed into the record.",
+      vinylLabel: "Shows the colored center of the record with its spindle hole.",
+      vinylTonearm: "Adds a tone arm that sets down on the record while music plays and swings back when paused.",
       transparentPlayer: "Removes the glass refraction from the bottom playbar so it's see-through.",
       compactPlayer: "Shrinks the bottom bar to a single row with controls and progress side by side.",
       playerControlIcons: "Replaces Spotify's play, pause and skip glyphs with Liquify's own media player icons.",
+      playbarEq: "Equalizer bars on top of the playbar that move with the song.",
+      lyricsCard: "Shows or hides the lyrics card in the right sidebar.",
+      lyricsCardHeight: "Default keeps Spotify's height. Fit to Sidebar sizes the card so it ends exactly at the bottom of the right sidebar, also while you resize it.",
       connectBar: "The bar that appears when playback is running on another device via Spotify Connect.",
       nextSongCard: "Shows a small preview card of the upcoming track.",
       canvasCoverArt: "Adds the cover art in the Now Playing view: next to the track info, outside it, or off.",
@@ -2234,8 +2613,7 @@
       playlistHeaderBox: "Wraps the playlist header in a glass box.",
       actionBarBox: "Wraps the playlist action bar (play / shuffle row) in a glass box.",
       themedLyrics: "Styles the lyrics page to match the theme (glass + accent).",
-      transparentWidth: "Width of the transparent draggable area reserved for the window buttons (Windows only).",
-      transparentHeight: "Height of the transparent draggable area reserved for the window buttons (Windows only)."
+      windowsControls: "Shows the Windows window buttons instead of the macOS traffic lights."
     },
     onboarding: {
       welcomeTag: "Welcome to",
@@ -2308,10 +2686,9 @@
       themedLyrics: "Thematisierte Songtexte:",
       lyricsFontSize: "Songtext-Schriftgr\xF6\xDFe (%):",
       lyricsMargin: "Songtext-Abstand (px):",
-      transparentWidth: "Fenstersteuerungs-Breite (px):",
-      transparentHeight: "Fenstersteuerungs-H\xF6he (px):",
+      windowsControls: "Windows-Fensterkn\xF6pfe:",
       aria: { scrollSectionsLeft: "Sektionen nach links scrollen", scrollSectionsRight: "Sektionen nach rechts scrollen", help: "Hilfe" },
-      sections: { language: "Sprache", accent: "Farben", background: "Hintergrund", artist: "K\xFCnstler", ui: "UI", player: "Player", nextSongCard: "N\xE4chster Song", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "Songtexte", transparent: "Fenstersteuerung", config: "Konfig" },
+      sections: { language: "Sprache", accent: "Farben", background: "Hintergrund", artist: "K\xFCnstler", ui: "UI", player: "Player", nextSongCard: "N\xE4chste-Song-Karte", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "Songtexte", transparent: "Fenstersteuerung", config: "Konfig" },
       subSections: { performanceGlass: "Performance & Glass", animations: "Animationen", homescreen: "Startseite", borderRadius: "Rundungen", sizeShape: "Gr\xF6\xDFe & Form", progressVolume: "Fortschritts- & Lautst\xE4rkeleiste", coverArt: "Cover-Art", modes: "Modi", styling: "Styling", translation: "\xDCbersetzung", kawarp: "Animierter Hintergrund", sidebars: "Seitenleisten", typography: "Typografie", vinyl: "Vinyl Cover Art" },
       config: { hint: "Kopiere deine aktuelle Liquify-Konfiguration zum Sichern oder Teilen, oder f\xFCge eine ein und wende sie an. Eigene Hintergrundbilder sind nicht enthalten.", copy: "Kopieren", reload: "Aktuelle laden", apply: "Einf\xFCgen & Anwenden", copied: "In die Zwischenablage kopiert.", copyFailed: "Kopieren fehlgeschlagen - markiere den Text und kopiere ihn manuell.", invalid: "Ung\xFCltige Konfiguration." },
       dropdown: { default: "Standard", custom: "Benutzerdefiniert", dynamic: "Dynamisch", animated: "Animiert", playlist: "Playlist", theme: "Theme", none: "Keine", show: "Anzeigen", hide: "Ausblenden", on: "An", off: "Aus", url: "URL", backgroundSource: "Hintergrund", songCover: "Song-Cover", engineKawarp: "Kawarp (WebGL)", engineTiles: "Klassisch" },
@@ -2326,7 +2703,7 @@
         accentSource: "Woher die dynamischen Farben kommen: vom aktuell angezeigten Hintergrund (Playlist, eigenes Bild oder URL) oder immer vom Song-Cover.",
         accentSatBoost: "Wie stark Farben aus dem Cover intensiviert werden (nur dynamischer Modus).",
         accentLightBoost: "Wie stark der Akzent aus dem Cover aufgehellt wird (nur dynamischer Modus).",
-        background: "Dynamisch = verschwommenes aktuelles Cover, Animiert = bewegter Verlauf, Playlist = Playlist-Bild, Benutzerdefiniert = eigenes Bild, URL = Bildlink.",
+        background: "Dynamisch = verschwommenes aktuelles Cover, Animiert = bewegter Verlauf, Playlist = Playlist-Bild, Benutzerdefiniert = eigenes Bild oder Video, URL = Bildlink.",
         animatedBackground: "Animiert benutzerdefinierte, URL- oder Playlist-Hintergr\xFCnde dezent.",
         hiResCover: "L\xE4dt das gr\xF6\xDFte verf\xFCgbare Cover, damit der Hintergrund auch im gro\xDFen Fenster scharf bleibt. Deaktivieren, damit Bilder schneller laden und die Verz\xF6gerung beim Songwechsel entf\xE4llt.",
         bodyFont: "Ersetzt Spotifys Schriftart \xFCberall au\xDFer bei \xDCberschriften und Titeln.",
@@ -2355,8 +2732,7 @@
         progressBarCompat: "Verhindert, dass das Theme die Fortschritts- und Lautst\xE4rkeleiste stylt, damit eine andere Extension sie steuern kann. Blendet die H\xF6hen- und Rundungsoptionen dar\xFCber aus.",
         actionBarBox: "Packt die Playlist-Aktionsleiste (Play-/Shuffle-Reihe) in eine Glass-Box.",
         themedLyrics: "Stylt die Songtextseite passend zum Theme (Glass + Akzent).",
-        transparentWidth: "Breite des transparenten Ziehbereichs f\xFCr Fensterbuttons (nur Windows).",
-        transparentHeight: "H\xF6he des transparenten Ziehbereichs f\xFCr Fensterbuttons (nur Windows)."
+        windowsControls: "Zeigt die Windows-Fensterkn\xF6pfe statt der macOS-Ampel."
       },
       onboarding: { welcomeTag: "Willkommen bei", step1Title: "Liquify Settings V3", step1Text: "Dieser Button \xF6ffnet Liquify Settings V3 f\xFCr Liquify Theme V2. Passe Hintergr\xFCnde, Akzentfarben, Player, Animationen und vieles mehr an - alles an einem Ort.", lyricsTitle: "Liquid Lyrics", lyricsText: "Liquid Lyrics ist die offizielle Songtext-Erweiterung f\xFCr Liquify Theme V2 - sie macht das Theme komplett und ist die einzige offiziell unterst\xFCtzte Songtext-Erweiterung. Aus dem Marketplace installieren?", lyricsInstallBtn: "Installieren", lyricsSkipBtn: "Vielleicht sp\xE4ter", lyricsInstalling: "Installiere...", lyricsInstalled: "Installiert", lyricsRetryBtn: "Erneut versuchen", lyricsFailed: "Automatische Installation fehlgeschlagen - du findest Liquid Lyrics im Marketplace.", lyricsReloadNote: "Liquify l\xE4dt neu, sobald du fertig bist, um Liquid Lyrics zu laden.", step2Title: "Erkunde deine Einstellungen", step2Text: "Alle Optionen von Liquify Settings V3 sind hier und \xC4nderungen werden sofort gespeichert. Schlie\xDFe das Fenster jederzeit mit dem Schlie\xDFen-Button oder per Klick au\xDFerhalb.", nextBtn: "Weiter", gotItBtn: "Verstanden" }
     },
@@ -2398,10 +2774,9 @@
       themedLyrics: "\u0422\u0435\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438\u0435 \u0442\u0435\u043A\u0441\u0442\u044B:",
       lyricsFontSize: "\u0420\u0430\u0437\u043C\u0435\u0440 \u0448\u0440\u0438\u0444\u0442\u0430 \u0442\u0435\u043A\u0441\u0442\u0430 (%):",
       lyricsMargin: "\u041E\u0442\u0441\u0442\u0443\u043F \u0442\u0435\u043A\u0441\u0442\u0430 (px):",
-      transparentWidth: "\u0428\u0438\u0440\u0438\u043D\u0430 \u044D\u043B\u0435\u043C\u0435\u043D\u0442\u043E\u0432 \u043E\u043A\u043D\u0430 (px):",
-      transparentHeight: "\u0412\u044B\u0441\u043E\u0442\u0430 \u044D\u043B\u0435\u043C\u0435\u043D\u0442\u043E\u0432 \u043E\u043A\u043D\u0430 (px):",
+      windowsControls: "\u041A\u043D\u043E\u043F\u043A\u0438 \u043E\u043A\u043D\u0430 Windows:",
       aria: { scrollSectionsLeft: "\u041F\u0440\u043E\u043A\u0440\u0443\u0442\u0438\u0442\u044C \u0440\u0430\u0437\u0434\u0435\u043B\u044B \u0432\u043B\u0435\u0432\u043E", scrollSectionsRight: "\u041F\u0440\u043E\u043A\u0440\u0443\u0442\u0438\u0442\u044C \u0440\u0430\u0437\u0434\u0435\u043B\u044B \u0432\u043F\u0440\u0430\u0432\u043E", help: "\u0421\u043F\u0440\u0430\u0432\u043A\u0430" },
-      sections: { accent: "\u0426\u0432\u0435\u0442\u0430", background: "\u0424\u043E\u043D", artist: "\u0410\u0440\u0442\u0438\u0441\u0442", ui: "\u0418\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441", player: "\u041F\u043B\u0435\u0435\u0440", nextSongCard: "\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A", canvasCoverArt: "Canvas Cover Art", playlist: "\u041F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", lyrics: "\u0422\u0435\u043A\u0441\u0442\u044B", transparent: "\u042D\u043B\u0435\u043C\u0435\u043D\u0442\u044B \u043E\u043A\u043D\u0430", config: "\u041A\u043E\u043D\u0444\u0438\u0433" },
+      sections: { accent: "\u0426\u0432\u0435\u0442\u0430", background: "\u0424\u043E\u043D", artist: "\u0410\u0440\u0442\u0438\u0441\u0442", ui: "\u0418\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441", player: "\u041F\u043B\u0435\u0435\u0440", nextSongCard: "\u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430", canvasCoverArt: "Canvas Cover Art", playlist: "\u041F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", lyrics: "\u0422\u0435\u043A\u0441\u0442\u044B", transparent: "\u042D\u043B\u0435\u043C\u0435\u043D\u0442\u044B \u043E\u043A\u043D\u0430", config: "\u041A\u043E\u043D\u0444\u0438\u0433" },
       subSections: { performanceGlass: "\u041F\u0440\u043E\u0438\u0437\u0432\u043E\u0434\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u044C \u0438 Glass", animations: "\u0410\u043D\u0438\u043C\u0430\u0446\u0438\u0438", homescreen: "\u0413\u043B\u0430\u0432\u043D\u0430\u044F", borderRadius: "\u0421\u043A\u0440\u0443\u0433\u043B\u0435\u043D\u0438\u044F", sizeShape: "\u0420\u0430\u0437\u043C\u0435\u0440 \u0438 \u0444\u043E\u0440\u043C\u0430", progressVolume: "\u041F\u0440\u043E\u0433\u0440\u0435\u0441\u0441 \u0438 \u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u044C", coverArt: "\u041E\u0431\u043B\u043E\u0436\u043A\u0430", modes: "\u0420\u0435\u0436\u0438\u043C\u044B", styling: "\u0421\u0442\u0438\u043B\u044C", translation: "\u041F\u0435\u0440\u0435\u0432\u043E\u0434" },
       config: { hint: "\u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439\u0442\u0435 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u043A\u043E\u043D\u0444\u0438\u0433 Liquify \u0434\u043B\u044F \u0440\u0435\u0437\u0435\u0440\u0432\u043D\u043E\u0439 \u043A\u043E\u043F\u0438\u0438 \u0438\u043B\u0438 \u0432\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438 \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u0435 \u0435\u0433\u043E. \u041F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0438\u0435 \u0444\u043E\u043D\u043E\u0432\u044B\u0435 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F \u043D\u0435 \u0432\u043A\u043B\u044E\u0447\u0430\u044E\u0442\u0441\u044F.", copy: "\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C", reload: "\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0442\u0435\u043A\u0443\u0449\u0438\u0439", apply: "\u0412\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0438 \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C", copied: "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u0432 \u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430.", copyFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C - \u0432\u044B\u0434\u0435\u043B\u0438\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u0438 \u0441\u043A\u043E\u043F\u0438\u0440\u0443\u0439\u0442\u0435 \u0432\u0440\u0443\u0447\u043D\u0443\u044E.", invalid: "\u041D\u0435\u0434\u043E\u043F\u0443\u0441\u0442\u0438\u043C\u044B\u0439 \u043A\u043E\u043D\u0444\u0438\u0433." },
       dropdown: { default: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E", custom: "\u041F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0438\u0439", dynamic: "\u0414\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439", animated: "\u0410\u043D\u0438\u043C\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439", playlist: "\u041F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", theme: "\u0422\u0435\u043C\u0430", none: "\u041D\u0435\u0442", show: "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C", hide: "\u0421\u043A\u0440\u044B\u0442\u044C", on: "\u0412\u043A\u043B", off: "\u0412\u044B\u043A\u043B", url: "URL", backgroundSource: "\u0424\u043E\u043D", songCover: "\u041E\u0431\u043B\u043E\u0436\u043A\u0430 \u0442\u0440\u0435\u043A\u0430" },
@@ -2415,7 +2790,7 @@
         accentSource: "\u041E\u0442\u043A\u0443\u0434\u0430 \u0431\u0435\u0440\u0443\u0442\u0441\u044F \u0434\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0435 \u0446\u0432\u0435\u0442\u0430: \u0438\u0437 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0444\u043E\u043D\u0430 (\u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442, \u0441\u0432\u043E\u0451 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 URL) \u0438\u043B\u0438 \u0432\u0441\u0435\u0433\u0434\u0430 \u0438\u0437 \u043E\u0431\u043B\u043E\u0436\u043A\u0438 \u0442\u0440\u0435\u043A\u0430.",
         accentSatBoost: "\u041D\u0430\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0443\u0441\u0438\u043B\u0438\u0432\u0430\u0442\u044C \u0446\u0432\u0435\u0442\u0430 \u0438\u0437 \u043E\u0431\u043B\u043E\u0436\u043A\u0438 (\u0442\u043E\u043B\u044C\u043A\u043E \u0434\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439 \u0440\u0435\u0436\u0438\u043C).",
         accentLightBoost: "\u041D\u0430\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u043E\u0441\u0432\u0435\u0442\u043B\u044F\u0442\u044C \u0430\u043A\u0446\u0435\u043D\u0442 \u0438\u0437 \u043E\u0431\u043B\u043E\u0436\u043A\u0438 (\u0442\u043E\u043B\u044C\u043A\u043E \u0434\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439 \u0440\u0435\u0436\u0438\u043C).",
-        background: "\u0414\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439 = \u0440\u0430\u0437\u043C\u044B\u0442\u0430\u044F \u0442\u0435\u043A\u0443\u0449\u0430\u044F \u043E\u0431\u043B\u043E\u0436\u043A\u0430, \u0430\u043D\u0438\u043C\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 = \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0439\u0441\u044F \u0433\u0440\u0430\u0434\u0438\u0435\u043D\u0442, \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 = \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0430, \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0438\u0439 = \u0441\u0432\u043E\u0435 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435, URL = \u0441\u0441\u044B\u043B\u043A\u0430.",
+        background: "\u0414\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438\u0439 = \u0440\u0430\u0437\u043C\u044B\u0442\u0430\u044F \u0442\u0435\u043A\u0443\u0449\u0430\u044F \u043E\u0431\u043B\u043E\u0436\u043A\u0430, \u0430\u043D\u0438\u043C\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 = \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0439\u0441\u044F \u0433\u0440\u0430\u0434\u0438\u0435\u043D\u0442, \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 = \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0430, \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0438\u0439 = \u0441\u0432\u043E\u0435 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0432\u0438\u0434\u0435\u043E, URL = \u0441\u0441\u044B\u043B\u043A\u0430.",
         animatedBackground: "\u041D\u0435\u043D\u0430\u0432\u044F\u0437\u0447\u0438\u0432\u043E \u0430\u043D\u0438\u043C\u0438\u0440\u0443\u0435\u0442 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0438\u0439, URL \u0438\u043B\u0438 \u0444\u043E\u043D \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0430.",
         artistBackground: "\u0427\u0442\u043E \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0442\u044C \u0437\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430\u043C\u0438 \u0430\u0440\u0442\u0438\u0441\u0442\u043E\u0432: \u0444\u043E\u043D \u0442\u0435\u043C\u044B, \u043D\u0438\u0447\u0435\u0433\u043E, \u0441\u0432\u043E\u0435 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 URL.",
         artistScrollBlur: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u0430 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \u043F\u0440\u0438 \u043F\u0440\u043E\u043A\u0440\u0443\u0442\u043A\u0435 \u0432\u043D\u0438\u0437.",
@@ -2438,8 +2813,7 @@
         progressBarCompat: "\u0417\u0430\u043F\u0440\u0435\u0449\u0430\u0435\u0442 \u0442\u0435\u043C\u0435 \u043E\u0444\u043E\u0440\u043C\u043B\u044F\u0442\u044C \u043F\u043E\u043B\u043E\u0441\u044B \u043F\u0440\u043E\u0433\u0440\u0435\u0441\u0441\u0430 \u0438 \u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u0438, \u0447\u0442\u043E\u0431\u044B \u0438\u043C\u0438 \u043C\u043E\u0433\u043B\u043E \u0443\u043F\u0440\u0430\u0432\u043B\u044F\u0442\u044C \u0434\u0440\u0443\u0433\u043E\u0435 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0435. \u0421\u043A\u0440\u044B\u0432\u0430\u0435\u0442 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0432\u044B\u0441\u043E\u0442\u044B \u0438 \u0441\u043A\u0440\u0443\u0433\u043B\u0435\u043D\u0438\u044F \u0432\u044B\u0448\u0435.",
         actionBarBox: "\u041E\u0431\u043E\u0440\u0430\u0447\u0438\u0432\u0430\u0435\u0442 \u043F\u0430\u043D\u0435\u043B\u044C \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0439 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0430 (\u0440\u044F\u0434 play/shuffle) \u0432 glass-\u0431\u043B\u043E\u043A.",
         themedLyrics: "\u041E\u0444\u043E\u0440\u043C\u043B\u044F\u0435\u0442 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0442\u0435\u043A\u0441\u0442\u043E\u0432 \u043F\u043E\u0434 \u0442\u0435\u043C\u0443 (Glass + \u0430\u043A\u0446\u0435\u043D\u0442).",
-        transparentWidth: "\u0428\u0438\u0440\u0438\u043D\u0430 \u043F\u0440\u043E\u0437\u0440\u0430\u0447\u043D\u043E\u0439 \u043E\u0431\u043B\u0430\u0441\u0442\u0438 \u043F\u0435\u0440\u0435\u0442\u0430\u0441\u043A\u0438\u0432\u0430\u043D\u0438\u044F \u0434\u043B\u044F \u043A\u043D\u043E\u043F\u043E\u043A \u043E\u043A\u043D\u0430 (\u0442\u043E\u043B\u044C\u043A\u043E Windows).",
-        transparentHeight: "\u0412\u044B\u0441\u043E\u0442\u0430 \u043F\u0440\u043E\u0437\u0440\u0430\u0447\u043D\u043E\u0439 \u043E\u0431\u043B\u0430\u0441\u0442\u0438 \u043F\u0435\u0440\u0435\u0442\u0430\u0441\u043A\u0438\u0432\u0430\u043D\u0438\u044F \u0434\u043B\u044F \u043A\u043D\u043E\u043F\u043E\u043A \u043E\u043A\u043D\u0430 (\u0442\u043E\u043B\u044C\u043A\u043E Windows)."
+        windowsControls: "\u041F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u043A\u043D\u043E\u043F\u043A\u0438 \u043E\u043A\u043D\u0430 Windows \u0432\u043C\u0435\u0441\u0442\u043E \u043A\u043D\u043E\u043F\u043E\u043A macOS."
       },
       onboarding: { welcomeTag: "\u0414\u043E\u0431\u0440\u043E \u043F\u043E\u0436\u0430\u043B\u043E\u0432\u0430\u0442\u044C \u0432", step1Title: "Liquify Settings V3", step1Text: "\u042D\u0442\u0430 \u043A\u043D\u043E\u043F\u043A\u0430 \u043E\u0442\u043A\u0440\u044B\u0432\u0430\u0435\u0442 Liquify Settings V3 \u0434\u043B\u044F Liquify Theme V2. \u041D\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u0439\u0442\u0435 \u0444\u043E\u043D\u044B, \u0430\u043A\u0446\u0435\u043D\u0442\u043D\u044B\u0435 \u0446\u0432\u0435\u0442\u0430, \u043F\u043B\u0435\u0435\u0440, \u0430\u043D\u0438\u043C\u0430\u0446\u0438\u0438 \u0438 \u043C\u043D\u043E\u0433\u043E\u0435 \u0434\u0440\u0443\u0433\u043E\u0435 \u0432 \u043E\u0434\u043D\u043E\u043C \u043C\u0435\u0441\u0442\u0435.", lyricsTitle: "Liquid Lyrics", lyricsText: "Liquid Lyrics - \u043E\u0444\u0438\u0446\u0438\u0430\u043B\u044C\u043D\u043E\u0435 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0435 \u0442\u0435\u043A\u0441\u0442\u043E\u0432 \u0434\u043B\u044F Liquify Theme V2. \u041E\u043D\u043E \u0434\u043E\u043F\u043E\u043B\u043D\u044F\u0435\u0442 \u0442\u0435\u043C\u0443 \u0438 \u044F\u0432\u043B\u044F\u0435\u0442\u0441\u044F \u0435\u0434\u0438\u043D\u0441\u0442\u0432\u0435\u043D\u043D\u044B\u043C \u043E\u0444\u0438\u0446\u0438\u0430\u043B\u044C\u043D\u043E \u043F\u043E\u0434\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0435\u043C\u044B\u043C \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0435\u043C \u0442\u0435\u043A\u0441\u0442\u043E\u0432. \u0423\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0438\u0437 Marketplace?", lyricsInstallBtn: "\u0423\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C", lyricsSkipBtn: "\u041C\u043E\u0436\u0435\u0442 \u043F\u043E\u0437\u0436\u0435", lyricsInstalling: "\u0423\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0430...", lyricsInstalled: "\u0423\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E", lyricsRetryBtn: "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C", lyricsFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438 - \u043D\u0430\u0439\u0434\u0438\u0442\u0435 Liquid Lyrics \u0432 Marketplace.", lyricsReloadNote: "Liquify \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0441\u044F \u043F\u043E\u0441\u043B\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u0438\u044F, \u0447\u0442\u043E\u0431\u044B \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C Liquid Lyrics.", step2Title: "\u0418\u0437\u0443\u0447\u0438\u0442\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438", step2Text: "\u0412\u0441\u0435 \u043E\u043F\u0446\u0438\u0438 Liquify Settings V3 \u043D\u0430\u0445\u043E\u0434\u044F\u0442\u0441\u044F \u0437\u0434\u0435\u0441\u044C, \u0430 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u044E\u0442\u0441\u044F \u043C\u0433\u043D\u043E\u0432\u0435\u043D\u043D\u043E. \u0417\u0430\u043A\u0440\u043E\u0439\u0442\u0435 \u043F\u0430\u043D\u0435\u043B\u044C \u043A\u043D\u043E\u043F\u043A\u043E\u0439 \u0437\u0430\u043A\u0440\u044B\u0442\u0438\u044F \u0438\u043B\u0438 \u043A\u043B\u0438\u043A\u043E\u043C \u0441\u043D\u0430\u0440\u0443\u0436\u0438.", nextBtn: "\u0414\u0430\u043B\u0435\u0435", gotItBtn: "\u041F\u043E\u043D\u044F\u0442\u043D\u043E" }
     },
@@ -2481,10 +2855,9 @@
       themedLyrics: "Letras tematizadas:",
       lyricsFontSize: "Tama\xF1o de letra (%):",
       lyricsMargin: "Margen de letras (px):",
-      transparentWidth: "Ancho de controles de ventana (px):",
-      transparentHeight: "Alto de controles de ventana (px):",
+      windowsControls: "Controles de ventana de Windows:",
       aria: { scrollSectionsLeft: "Desplazar secciones a la izquierda", scrollSectionsRight: "Desplazar secciones a la derecha", help: "Ayuda" },
-      sections: { accent: "Colores", background: "Fondo", artist: "Artista", ui: "Interfaz", player: "Reproductor", nextSongCard: "Siguiente canci\xF3n", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "Letras", transparent: "Controles de ventana", config: "Config" },
+      sections: { accent: "Colores", background: "Fondo", artist: "Artista", ui: "Interfaz", player: "Reproductor", nextSongCard: "Tarjeta de siguiente canci\xF3n", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "Letras", transparent: "Controles de ventana", config: "Config" },
       subSections: { performanceGlass: "Rendimiento y Glass", animations: "Animaciones", homescreen: "Inicio", borderRadius: "Bordes redondeados", sizeShape: "Tama\xF1o y forma", progressVolume: "Progreso y volumen", coverArt: "Portada", modes: "Modos", styling: "Estilo", translation: "Traducci\xF3n" },
       config: { hint: "Copia tu configuraci\xF3n actual de Liquify para guardarla o compartirla, o pega una y apl\xEDcala. Las im\xE1genes de fondo personalizadas no se incluyen.", copy: "Copiar", reload: "Cargar actual", apply: "Pegar y aplicar", copied: "Copiado al portapapeles.", copyFailed: "No se pudo copiar - selecciona el texto y c\xF3pialo manualmente.", invalid: "Configuraci\xF3n no v\xE1lida." },
       dropdown: { default: "Predeterminado", custom: "Personalizado", dynamic: "Din\xE1mico", animated: "Animado", playlist: "Playlist", theme: "Tema", none: "Ninguno", show: "Mostrar", hide: "Ocultar", on: "Activado", off: "Desactivado", url: "URL", backgroundSource: "Fondo", songCover: "Portada" },
@@ -2498,7 +2871,7 @@
         accentSource: "De d\xF3nde se toman los colores din\xE1micos: del fondo actual (playlist, tu imagen o URL) o siempre de la portada.",
         accentSatBoost: "Cu\xE1nto intensificar los colores tomados de la portada (solo modo Din\xE1mico).",
         accentLightBoost: "Cu\xE1nto aclarar el acento tomado de la portada (solo modo Din\xE1mico).",
-        background: "Din\xE1mico = portada actual desenfocada, Animado = degradado en movimiento, Playlist = imagen de la playlist, Personalizado = imagen propia, URL = enlace de imagen.",
+        background: "Din\xE1mico = portada actual desenfocada, Animado = degradado en movimiento, Playlist = imagen de la playlist, Personalizado = imagen o v\xEDdeo propio, URL = enlace de imagen.",
         animatedBackground: "Anima suavemente el fondo personalizado, URL o de playlist.",
         artistBackground: "Qu\xE9 mostrar detr\xE1s de p\xE1ginas de artista: fondo del tema, nada, imagen propia o URL.",
         artistScrollBlur: "Desenfoque de la imagen del encabezado de artista al desplazarte.",
@@ -2521,8 +2894,7 @@
         progressBarCompat: "Impide que el tema aplique estilos a las barras de progreso y volumen, para que otra extensi\xF3n pueda controlarlas. Oculta las opciones de altura y redondeo de arriba.",
         actionBarBox: "Envuelve la barra de acciones de la playlist (play/shuffle) en una caja glass.",
         themedLyrics: "Da estilo a la p\xE1gina de letras para que coincida con el tema (Glass + acento).",
-        transparentWidth: "Ancho del \xE1rea transparente para arrastrar reservada a los botones de ventana (solo Windows).",
-        transparentHeight: "Alto del \xE1rea transparente para arrastrar reservada a los botones de ventana (solo Windows)."
+        windowsControls: "Muestra los botones de ventana de Windows en lugar de los sem\xE1foros de macOS."
       },
       onboarding: { welcomeTag: "Bienvenido a", step1Title: "Liquify Settings V3", step1Text: "Este bot\xF3n abre Liquify Settings V3 para Liquify Theme V2. Personaliza fondos, colores de acento, el reproductor, animaciones y mucho m\xE1s en un solo lugar.", lyricsTitle: "Liquid Lyrics", lyricsText: "Liquid Lyrics es la extensi\xF3n oficial de letras para Liquify Theme V2. Completa el tema y es la \xFAnica extensi\xF3n de letras oficialmente compatible. \xBFInstalarla desde Marketplace?", lyricsInstallBtn: "Instalar", lyricsSkipBtn: "Quiz\xE1 despu\xE9s", lyricsInstalling: "Instalando...", lyricsInstalled: "Instalado", lyricsRetryBtn: "Reintentar", lyricsFailed: "No se pudo instalar autom\xE1ticamente - puedes buscar Liquid Lyrics en Marketplace.", lyricsReloadNote: "Liquify se recargar\xE1 al terminar para cargar Liquid Lyrics.", step2Title: "Explora tus ajustes", step2Text: "Todas las opciones de Liquify Settings V3 est\xE1n aqu\xED y los cambios se guardan al instante. Cierra el panel con el bot\xF3n de cerrar o haciendo clic fuera.", nextBtn: "Siguiente", gotItBtn: "Entendido" }
     },
@@ -2564,10 +2936,9 @@
       themedLyrics: "Letras com tema:",
       lyricsFontSize: "Tamanho da fonte das letras (%):",
       lyricsMargin: "Margem das letras (px):",
-      transparentWidth: "Largura dos controles da janela (px):",
-      transparentHeight: "Altura dos controles da janela (px):",
+      windowsControls: "Controles de janela do Windows:",
       aria: { scrollSectionsLeft: "Rolar se\xE7\xF5es para a esquerda", scrollSectionsRight: "Rolar se\xE7\xF5es para a direita", help: "Ajuda" },
-      sections: { accent: "Cores", background: "Fundo", artist: "Artista", ui: "UI", player: "Player", nextSongCard: "Pr\xF3xima m\xFAsica", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "Letras", transparent: "Controles da janela", config: "Config" },
+      sections: { accent: "Cores", background: "Fundo", artist: "Artista", ui: "UI", player: "Player", nextSongCard: "Cart\xE3o da pr\xF3xima m\xFAsica", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "Letras", transparent: "Controles da janela", config: "Config" },
       subSections: { performanceGlass: "Performance e Glass", animations: "Anima\xE7\xF5es", homescreen: "In\xEDcio", borderRadius: "Bordas arredondadas", sizeShape: "Tamanho e forma", progressVolume: "Progresso e volume", coverArt: "Capa", modes: "Modos", styling: "Estilo", translation: "Tradu\xE7\xE3o" },
       config: { hint: "Copie sua configura\xE7\xE3o atual do Liquify para backup ou compartilhamento, ou cole uma e aplique. Imagens de fundo personalizadas n\xE3o s\xE3o inclu\xEDdas.", copy: "Copiar", reload: "Carregar atual", apply: "Colar e aplicar", copied: "Copiado para a \xE1rea de transfer\xEAncia.", copyFailed: "N\xE3o foi poss\xEDvel copiar - selecione o texto e copie manualmente.", invalid: "Configura\xE7\xE3o inv\xE1lida." },
       dropdown: { default: "Padr\xE3o", custom: "Personalizado", dynamic: "Din\xE2mico", animated: "Animado", playlist: "Playlist", theme: "Tema", none: "Nenhum", show: "Mostrar", hide: "Ocultar", on: "Ligado", off: "Desligado", url: "URL", backgroundSource: "Fundo", songCover: "Capa da m\xFAsica" },
@@ -2581,7 +2952,7 @@
         accentSource: "De onde v\xEAm as cores din\xE2micas: do fundo atual (playlist, sua imagem ou URL) ou sempre da capa da m\xFAsica.",
         accentSatBoost: "Quanto intensificar as cores tiradas da capa (somente modo Din\xE2mico).",
         accentLightBoost: "Quanto clarear o acento tirado da capa (somente modo Din\xE2mico).",
-        background: "Din\xE2mico = capa atual desfocada, Animado = gradiente em movimento, Playlist = imagem da playlist, Personalizado = sua imagem, URL = link de imagem.",
+        background: "Din\xE2mico = capa atual desfocada, Animado = gradiente em movimento, Playlist = imagem da playlist, Personalizado = sua imagem ou v\xEDdeo, URL = link de imagem.",
         animatedBackground: "Anima suavemente o fundo personalizado, de URL ou de playlist.",
         artistBackground: "O que mostrar atr\xE1s das p\xE1ginas de artista: padr\xE3o do tema, nada, sua imagem ou URL.",
         artistScrollBlur: "Desfoque da imagem do cabe\xE7alho do artista ao rolar para baixo.",
@@ -2604,8 +2975,7 @@
         progressBarCompat: "Impede que o tema estilize as barras de progresso e volume, para que outra extens\xE3o possa control\xE1-las. Oculta as op\xE7\xF5es de altura e arredondamento acima.",
         actionBarBox: "Envolve a barra de a\xE7\xF5es da playlist (linha play/shuffle) em uma caixa glass.",
         themedLyrics: "Estiliza a p\xE1gina de letras para combinar com o tema (Glass + acento).",
-        transparentWidth: "Largura da \xE1rea transparente de arrasto reservada para os bot\xF5es da janela (somente Windows).",
-        transparentHeight: "Altura da \xE1rea transparente de arrasto reservada para os bot\xF5es da janela (somente Windows)."
+        windowsControls: "Mostra os bot\xF5es de janela do Windows em vez dos sem\xE1foros do macOS."
       },
       onboarding: { welcomeTag: "Bem-vindo ao", step1Title: "Liquify Settings V3", step1Text: "Este bot\xE3o abre o Liquify Settings V3 para o Liquify Theme V2. Personalize fundos, cores de acento, player, anima\xE7\xF5es e muito mais em um s\xF3 lugar.", lyricsTitle: "Liquid Lyrics", lyricsText: "Liquid Lyrics \xE9 a extens\xE3o oficial de letras do Liquify Theme V2. Ela completa o tema e \xE9 a \xFAnica extens\xE3o de letras oficialmente suportada. Instalar pelo Marketplace?", lyricsInstallBtn: "Instalar", lyricsSkipBtn: "Talvez depois", lyricsInstalling: "Instalando...", lyricsInstalled: "Instalado", lyricsRetryBtn: "Tentar novamente", lyricsFailed: "N\xE3o foi poss\xEDvel instalar automaticamente - procure Liquid Lyrics no Marketplace.", lyricsReloadNote: "O Liquify ser\xE1 recarregado quando voc\xEA terminar para carregar o Liquid Lyrics.", step2Title: "Explore suas configura\xE7\xF5es", step2Text: "Todas as op\xE7\xF5es do Liquify Settings V3 ficam aqui e as mudan\xE7as s\xE3o salvas instantaneamente. Feche o painel pelo bot\xE3o de fechar ou clicando fora.", nextBtn: "Pr\xF3ximo", gotItBtn: "Entendi" }
     },
@@ -2647,10 +3017,9 @@
       themedLyrics: "Temal\u0131 \u015Fark\u0131 s\xF6zleri:",
       lyricsFontSize: "\u015Eark\u0131 s\xF6z\xFC yaz\u0131 boyutu (%):",
       lyricsMargin: "\u015Eark\u0131 s\xF6z\xFC bo\u015Flu\u011Fu (px):",
-      transparentWidth: "Pencere kontrolleri geni\u015Fli\u011Fi (px):",
-      transparentHeight: "Pencere kontrolleri y\xFCksekli\u011Fi (px):",
+      windowsControls: "Windows pencere d\xFC\u011Fmeleri:",
       aria: { scrollSectionsLeft: "B\xF6l\xFCmleri sola kayd\u0131r", scrollSectionsRight: "B\xF6l\xFCmleri sa\u011Fa kayd\u0131r", help: "Yard\u0131m" },
-      sections: { accent: "Renkler", background: "Arka plan", artist: "Sanat\xE7\u0131", ui: "UI", player: "Oynat\u0131c\u0131", nextSongCard: "Sonraki \u015Fark\u0131", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "\u015Eark\u0131 s\xF6zleri", transparent: "Pencere kontrolleri", config: "Config" },
+      sections: { accent: "Renkler", background: "Arka plan", artist: "Sanat\xE7\u0131", ui: "UI", player: "Oynat\u0131c\u0131", nextSongCard: "Sonraki \u015Fark\u0131 kart\u0131", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "\u015Eark\u0131 s\xF6zleri", transparent: "Pencere kontrolleri", config: "Config" },
       subSections: { performanceGlass: "Performans ve Glass", animations: "Animasyonlar", homescreen: "Ana ekran", borderRadius: "K\xF6\u015Fe yar\u0131\xE7ap\u0131", sizeShape: "Boyut ve \u015Fekil", progressVolume: "\u0130lerleme ve ses", coverArt: "Kapak", modes: "Modlar", styling: "Stil", translation: "\xC7eviri" },
       config: { hint: "Mevcut Liquify yap\u0131land\u0131rman\u0131 yedeklemek veya payla\u015Fmak i\xE7in kopyala ya da bir yap\u0131land\u0131rma yap\u0131\u015Ft\u0131r\u0131p uygula. \xD6zel arka plan g\xF6rselleri dahil de\u011Fildir.", copy: "Kopyala", reload: "Mevcut olan\u0131 y\xFCkle", apply: "Yap\u0131\u015Ft\u0131r ve uygula", copied: "Panoya kopyaland\u0131.", copyFailed: "Kopyalanamad\u0131 - metni se\xE7ip elle kopyala.", invalid: "Ge\xE7ersiz yap\u0131land\u0131rma." },
       dropdown: { default: "Varsay\u0131lan", custom: "\xD6zel", dynamic: "Dinamik", animated: "Animasyonlu", playlist: "Playlist", theme: "Tema", none: "Yok", show: "G\xF6ster", hide: "Gizle", on: "A\xE7\u0131k", off: "Kapal\u0131", url: "URL", backgroundSource: "Arka plan", songCover: "\u015Eark\u0131 kapa\u011F\u0131" },
@@ -2664,7 +3033,7 @@
         accentSource: "Dinamik renklerin nereden al\u0131naca\u011F\u0131: mevcut arka plandan (playlist, kendi resmin veya URL) ya da her zaman \u015Fark\u0131 kapa\u011F\u0131ndan.",
         accentSatBoost: "Kapaktan al\u0131nan renklerin ne kadar g\xFC\xE7lendirilece\u011Fi (yaln\u0131zca Dinamik mod).",
         accentLightBoost: "Kapaktan al\u0131nan vurgu renginin ne kadar ayd\u0131nlat\u0131laca\u011F\u0131 (yaln\u0131zca Dinamik mod).",
-        background: "Dinamik = bulan\u0131k mevcut kapak, Animasyonlu = hareketli gradyan, Playlist = playlist g\xF6rseli, \xD6zel = kendi g\xF6rselin, URL = g\xF6rsel ba\u011Flant\u0131s\u0131.",
+        background: "Dinamik = bulan\u0131k mevcut kapak, Animasyonlu = hareketli gradyan, Playlist = playlist g\xF6rseli, \xD6zel = kendi g\xF6rselin veya videon, URL = g\xF6rsel ba\u011Flant\u0131s\u0131.",
         animatedBackground: "\xD6zel, URL veya playlist arka plan\u0131n\u0131 hafif\xE7e animasyonland\u0131r\u0131r.",
         artistBackground: "Sanat\xE7\u0131 sayfalar\u0131n\u0131n arkas\u0131nda ne g\xF6sterilece\u011Fi: tema varsay\u0131lan\u0131, hi\xE7bir \u015Fey, kendi g\xF6rselin veya URL.",
         artistScrollBlur: "A\u015Fa\u011F\u0131 kayd\u0131r\u0131rken sanat\xE7\u0131 ba\u015Fl\u0131k g\xF6rselinin bulan\u0131kl\u0131\u011F\u0131.",
@@ -2687,8 +3056,7 @@
         progressBarCompat: "Teman\u0131n ilerleme ve ses \xE7ubuklar\u0131n\u0131 bi\xE7imlendirmesini engeller, b\xF6ylece ba\u015Fka bir eklenti onlar\u0131 kontrol edebilir. Yukar\u0131daki y\xFCkseklik ve yuvarlakl\u0131k se\xE7eneklerini gizler.",
         actionBarBox: "Playlist eylem \xE7ubu\u011Funu (play/shuffle sat\u0131r\u0131) glass kutuya sarar.",
         themedLyrics: "\u015Eark\u0131 s\xF6z\xFC sayfas\u0131n\u0131 temaya uygun stillendirir (Glass + vurgu).",
-        transparentWidth: "Pencere d\xFC\u011Fmeleri i\xE7in ayr\u0131lm\u0131\u015F \u015Feffaf s\xFCr\xFCkleme alan\u0131n\u0131n geni\u015Fli\u011Fi (yaln\u0131zca Windows).",
-        transparentHeight: "Pencere d\xFC\u011Fmeleri i\xE7in ayr\u0131lm\u0131\u015F \u015Feffaf s\xFCr\xFCkleme alan\u0131n\u0131n y\xFCksekli\u011Fi (yaln\u0131zca Windows)."
+        windowsControls: "macOS trafik \u0131\u015F\u0131klar\u0131 yerine Windows pencere d\xFC\u011Fmelerini g\xF6sterir."
       },
       onboarding: { welcomeTag: "Ho\u015F geldin", step1Title: "Liquify Settings V3", step1Text: "Bu d\xFC\u011Fme Liquify Theme V2 i\xE7in Liquify Settings V3 panelini a\xE7ar. Arka planlar\u0131, vurgu renklerini, oynat\u0131c\u0131y\u0131, animasyonlar\u0131 ve \xE7ok daha fazlas\u0131n\u0131 tek yerde \xF6zelle\u015Ftir.", lyricsTitle: "Liquid Lyrics", lyricsText: "Liquid Lyrics, Liquify Theme V2 i\xE7in resmi \u015Fark\u0131 s\xF6z\xFC eklentisidir. Temay\u0131 tamamlar ve resmi olarak desteklenen tek \u015Fark\u0131 s\xF6z\xFC eklentisidir. Marketplace'ten kurulsun mu?", lyricsInstallBtn: "Kur", lyricsSkipBtn: "Belki sonra", lyricsInstalling: "Kuruluyor...", lyricsInstalled: "Kuruldu", lyricsRetryBtn: "Tekrar dene", lyricsFailed: "Otomatik kurulum ba\u015Far\u0131s\u0131z - Liquid Lyrics'i Marketplace'ten alabilirsin.", lyricsReloadNote: "Bitirdi\u011Finde Liquid Lyrics'i y\xFCklemek i\xE7in Liquify yeniden y\xFCklenecek.", step2Title: "Ayarlar\u0131n\u0131 ke\u015Ffet", step2Text: "T\xFCm Liquify Settings V3 se\xE7enekleri burada ve de\u011Fi\u015Fiklikler an\u0131nda kaydedilir. Paneli kapat d\xFC\u011Fmesiyle veya d\u0131\u015Far\u0131 t\u0131klayarak kapatabilirsin.", nextBtn: "\u0130leri", gotItBtn: "Anlad\u0131m" }
     }
@@ -2731,10 +3099,9 @@
     themedLyrics: "\u0925\u0940\u092E \u0935\u093E\u0932\u0947 \u0917\u0940\u0924:",
     lyricsFontSize: "\u0917\u0940\u0924 \u092B\u093C\u0949\u0928\u094D\u091F \u0906\u0915\u093E\u0930 (%):",
     lyricsMargin: "\u0917\u0940\u0924 \u092E\u093E\u0930\u094D\u091C\u093F\u0928 (px):",
-    transparentWidth: "\u0935\u093F\u0902\u0921\u094B \u0915\u0902\u091F\u094D\u0930\u094B\u0932 \u091A\u094C\u0921\u093C\u093E\u0908 (px):",
-    transparentHeight: "\u0935\u093F\u0902\u0921\u094B \u0915\u0902\u091F\u094D\u0930\u094B\u0932 \u090A\u0901\u091A\u093E\u0908 (px):",
+    windowsControls: "Windows \u0935\u093F\u0902\u0921\u094B \u092C\u091F\u0928:",
     aria: { scrollSectionsLeft: "\u0938\u0947\u0915\u094D\u0936\u0928 \u092C\u093E\u090F\u0901 \u0938\u094D\u0915\u094D\u0930\u0949\u0932 \u0915\u0930\u0947\u0902", scrollSectionsRight: "\u0938\u0947\u0915\u094D\u0936\u0928 \u0926\u093E\u090F\u0901 \u0938\u094D\u0915\u094D\u0930\u0949\u0932 \u0915\u0930\u0947\u0902", help: "\u092E\u0926\u0926" },
-    sections: { accent: "\u0930\u0902\u0917", background: "\u092C\u0948\u0915\u0917\u094D\u0930\u093E\u0909\u0902\u0921", artist: "\u0906\u0930\u094D\u091F\u093F\u0938\u094D\u091F", ui: "UI", player: "\u092A\u094D\u0932\u0947\u092F\u0930", nextSongCard: "\u0905\u0917\u0932\u093E \u0917\u0940\u0924", canvasCoverArt: "Canvas Cover Art", playlist: "\u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F", lyrics: "\u0917\u0940\u0924", transparent: "\u0935\u093F\u0902\u0921\u094B \u0915\u0902\u091F\u094D\u0930\u094B\u0932", config: "\u0915\u0949\u0928\u094D\u092B\u093C\u093F\u0917" },
+    sections: { accent: "\u0930\u0902\u0917", background: "\u092C\u0948\u0915\u0917\u094D\u0930\u093E\u0909\u0902\u0921", artist: "\u0906\u0930\u094D\u091F\u093F\u0938\u094D\u091F", ui: "UI", player: "\u092A\u094D\u0932\u0947\u092F\u0930", nextSongCard: "\u0905\u0917\u0932\u0947 \u0917\u0940\u0924 \u0915\u093E \u0915\u093E\u0930\u094D\u0921", canvasCoverArt: "Canvas Cover Art", playlist: "\u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F", lyrics: "\u0917\u0940\u0924", transparent: "\u0935\u093F\u0902\u0921\u094B \u0915\u0902\u091F\u094D\u0930\u094B\u0932", config: "\u0915\u0949\u0928\u094D\u092B\u093C\u093F\u0917" },
     subSections: { performanceGlass: "\u092A\u0930\u092B\u093C\u0949\u0930\u094D\u092E\u0947\u0902\u0938 \u0914\u0930 Glass", animations: "\u090F\u0928\u093F\u092E\u0947\u0936\u0928", homescreen: "\u0939\u094B\u092E\u0938\u094D\u0915\u094D\u0930\u0940\u0928", borderRadius: "\u092C\u0949\u0930\u094D\u0921\u0930 \u0930\u0947\u0921\u093F\u092F\u0938", sizeShape: "\u0906\u0915\u093E\u0930 \u0914\u0930 \u0930\u0942\u092A", progressVolume: "\u092A\u094D\u0930\u094B\u0917\u094D\u0930\u0947\u0938 \u0914\u0930 \u0935\u0949\u0932\u094D\u092F\u0942\u092E", coverArt: "\u0915\u0935\u0930 \u0906\u0930\u094D\u091F", modes: "\u092E\u094B\u0921", styling: "\u0938\u094D\u091F\u093E\u0907\u0932", translation: "\u0905\u0928\u0941\u0935\u093E\u0926" },
     config: { hint: "\u0905\u092A\u0928\u0940 \u0935\u0930\u094D\u0924\u092E\u093E\u0928 Liquify \u0915\u0949\u0928\u094D\u092B\u093C\u093F\u0917 \u0915\u094B \u092C\u0948\u0915\u0905\u092A \u092F\u093E \u0936\u0947\u092F\u0930 \u0915\u0930\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F \u0915\u0949\u092A\u0940 \u0915\u0930\u0947\u0902, \u092F\u093E \u0915\u094B\u0908 \u0915\u0949\u0928\u094D\u092B\u093C\u093F\u0917 \u092A\u0947\u0938\u094D\u091F \u0915\u0930\u0915\u0947 \u0932\u093E\u0917\u0942 \u0915\u0930\u0947\u0902\u0964 \u0915\u0938\u094D\u091F\u092E \u092C\u0948\u0915\u0917\u094D\u0930\u093E\u0909\u0902\u0921 \u091B\u0935\u093F\u092F\u093E\u0901 \u0936\u093E\u092E\u093F\u0932 \u0928\u0939\u0940\u0902 \u0939\u0948\u0902\u0964", copy: "\u0915\u0949\u092A\u0940", reload: "\u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0932\u094B\u0921 \u0915\u0930\u0947\u0902", apply: "\u092A\u0947\u0938\u094D\u091F \u0914\u0930 \u0932\u093E\u0917\u0942 \u0915\u0930\u0947\u0902", copied: "\u0915\u094D\u0932\u093F\u092A\u092C\u094B\u0930\u094D\u0921 \u092E\u0947\u0902 \u0915\u0949\u092A\u0940 \u0915\u093F\u092F\u093E \u0917\u092F\u093E\u0964", copyFailed: "\u0915\u0949\u092A\u0940 \u0928\u0939\u0940\u0902 \u0939\u094B \u0938\u0915\u093E - \u091F\u0947\u0915\u094D\u0938\u094D\u091F \u091A\u0941\u0928\u0915\u0930 \u092E\u0948\u0928\u094D\u092F\u0941\u0905\u0932\u0940 \u0915\u0949\u092A\u0940 \u0915\u0930\u0947\u0902\u0964", invalid: "\u0905\u092E\u093E\u0928\u094D\u092F \u0915\u0949\u0928\u094D\u092B\u093C\u093F\u0917\u0964" },
     dropdown: { default: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F", custom: "\u0915\u0938\u094D\u091F\u092E", dynamic: "\u0921\u093E\u092F\u0928\u093E\u092E\u093F\u0915", animated: "\u090F\u0928\u093F\u092E\u0947\u091F\u0947\u0921", playlist: "\u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F", theme: "\u0925\u0940\u092E", none: "\u0915\u094B\u0908 \u0928\u0939\u0940\u0902", show: "\u0926\u093F\u0916\u093E\u090F\u0901", hide: "\u091B\u093F\u092A\u093E\u090F\u0901", on: "\u091A\u093E\u0932\u0942", off: "\u092C\u0902\u0926", url: "URL", backgroundSource: "\u092C\u0948\u0915\u0917\u094D\u0930\u093E\u0909\u0902\u0921", songCover: "\u0917\u0940\u0924 \u0915\u0935\u0930" },
@@ -2784,10 +3151,9 @@
     themedLyrics: "Tematiserade l\xE5ttexter:",
     lyricsFontSize: "Textstorlek f\xF6r l\xE5ttexter (%):",
     lyricsMargin: "Marginal f\xF6r l\xE5ttexter (px):",
-    transparentWidth: "F\xF6nsterkontrollers bredd (px):",
-    transparentHeight: "F\xF6nsterkontrollers h\xF6jd (px):",
+    windowsControls: "Windows-f\xF6nsterknappar:",
     aria: { scrollSectionsLeft: "Bl\xE4ddra sektioner \xE5t v\xE4nster", scrollSectionsRight: "Bl\xE4ddra sektioner \xE5t h\xF6ger", help: "Hj\xE4lp" },
-    sections: { accent: "F\xE4rger", background: "Bakgrund", artist: "Artist", ui: "UI", player: "Spelare", nextSongCard: "N\xE4sta l\xE5t", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "L\xE5ttexter", transparent: "F\xF6nsterkontroller", config: "Konfig" },
+    sections: { accent: "F\xE4rger", background: "Bakgrund", artist: "Artist", ui: "UI", player: "Spelare", nextSongCard: "Kort f\xF6r n\xE4sta l\xE5t", canvasCoverArt: "Canvas Cover Art", playlist: "Playlist", lyrics: "L\xE5ttexter", transparent: "F\xF6nsterkontroller", config: "Konfig" },
     subSections: { performanceGlass: "Prestanda och Glass", animations: "Animationer", homescreen: "Hemsk\xE4rm", borderRadius: "H\xF6rnradie", sizeShape: "Storlek och form", progressVolume: "Progress och volym", coverArt: "Omslag", modes: "L\xE4gen", styling: "Stil", translation: "\xD6vers\xE4ttning" },
     config: { hint: "Kopiera din nuvarande Liquify-konfiguration f\xF6r backup eller delning, eller klistra in en och anv\xE4nd den. Egna bakgrundsbilder ing\xE5r inte.", copy: "Kopiera", reload: "Ladda aktuell", apply: "Klistra in och anv\xE4nd", copied: "Kopierat till urklipp.", copyFailed: "Kunde inte kopiera - markera texten och kopiera manuellt.", invalid: "Ogiltig konfiguration." },
     dropdown: { default: "Standard", custom: "Anpassad", dynamic: "Dynamisk", animated: "Animerad", playlist: "Playlist", theme: "Tema", none: "Ingen", show: "Visa", hide: "D\xF6lj", on: "P\xE5", off: "Av", url: "URL", backgroundSource: "Bakgrund", songCover: "L\xE5tomslag" },
@@ -2837,10 +3203,9 @@
     themedLyrics: "\u30C6\u30FC\u30DE\u4ED8\u304D\u6B4C\u8A5E:",
     lyricsFontSize: "\u6B4C\u8A5E\u30D5\u30A9\u30F3\u30C8\u30B5\u30A4\u30BA (%):",
     lyricsMargin: "\u6B4C\u8A5E\u30DE\u30FC\u30B8\u30F3 (px):",
-    transparentWidth: "\u30A6\u30A3\u30F3\u30C9\u30A6\u64CD\u4F5C\u5E45 (px):",
-    transparentHeight: "\u30A6\u30A3\u30F3\u30C9\u30A6\u64CD\u4F5C\u9AD8\u3055 (px):",
+    windowsControls: "Windows\u306E\u30A6\u30A3\u30F3\u30C9\u30A6\u30DC\u30BF\u30F3:",
     aria: { scrollSectionsLeft: "\u30BB\u30AF\u30B7\u30E7\u30F3\u3092\u5DE6\u3078\u30B9\u30AF\u30ED\u30FC\u30EB", scrollSectionsRight: "\u30BB\u30AF\u30B7\u30E7\u30F3\u3092\u53F3\u3078\u30B9\u30AF\u30ED\u30FC\u30EB", help: "\u30D8\u30EB\u30D7" },
-    sections: { accent: "\u8272", background: "\u80CC\u666F", artist: "\u30A2\u30FC\u30C6\u30A3\u30B9\u30C8", ui: "UI", player: "\u30D7\u30EC\u30FC\u30E4\u30FC", nextSongCard: "\u6B21\u306E\u66F2", canvasCoverArt: "Canvas Cover Art", playlist: "\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8", lyrics: "\u6B4C\u8A5E", transparent: "\u30A6\u30A3\u30F3\u30C9\u30A6\u64CD\u4F5C", config: "\u8A2D\u5B9A\u30C7\u30FC\u30BF" },
+    sections: { accent: "\u8272", background: "\u80CC\u666F", artist: "\u30A2\u30FC\u30C6\u30A3\u30B9\u30C8", ui: "UI", player: "\u30D7\u30EC\u30FC\u30E4\u30FC", nextSongCard: "\u6B21\u306E\u66F2\u30AB\u30FC\u30C9", canvasCoverArt: "Canvas Cover Art", playlist: "\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8", lyrics: "\u6B4C\u8A5E", transparent: "\u30A6\u30A3\u30F3\u30C9\u30A6\u64CD\u4F5C", config: "\u8A2D\u5B9A\u30C7\u30FC\u30BF" },
     subSections: { performanceGlass: "\u30D1\u30D5\u30A9\u30FC\u30DE\u30F3\u30B9\u3068Glass", animations: "\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3", homescreen: "\u30DB\u30FC\u30E0\u753B\u9762", borderRadius: "\u89D2\u4E38", sizeShape: "\u30B5\u30A4\u30BA\u3068\u5F62\u72B6", progressVolume: "\u9032\u884C\u3068\u97F3\u91CF", coverArt: "\u30AB\u30D0\u30FC\u30A2\u30FC\u30C8", modes: "\u30E2\u30FC\u30C9", styling: "\u30B9\u30BF\u30A4\u30EB", translation: "\u7FFB\u8A33" },
     config: { hint: "\u73FE\u5728\u306ELiquify\u8A2D\u5B9A\u3092\u30D0\u30C3\u30AF\u30A2\u30C3\u30D7\u307E\u305F\u306F\u5171\u6709\u7528\u306B\u30B3\u30D4\u30FC\u3059\u308B\u304B\u3001\u8A2D\u5B9A\u3092\u8CBC\u308A\u4ED8\u3051\u3066\u9069\u7528\u3057\u307E\u3059\u3002\u30AB\u30B9\u30BF\u30E0\u80CC\u666F\u753B\u50CF\u306F\u542B\u307E\u308C\u307E\u305B\u3093\u3002", copy: "\u30B3\u30D4\u30FC", reload: "\u73FE\u5728\u3092\u8AAD\u307F\u8FBC\u307F", apply: "\u8CBC\u308A\u4ED8\u3051\u3066\u9069\u7528", copied: "\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u306B\u30B3\u30D4\u30FC\u3057\u307E\u3057\u305F\u3002", copyFailed: "\u30B3\u30D4\u30FC\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F - \u30C6\u30AD\u30B9\u30C8\u3092\u9078\u629E\u3057\u3066\u624B\u52D5\u3067\u30B3\u30D4\u30FC\u3057\u3066\u304F\u3060\u3055\u3044\u3002", invalid: "\u7121\u52B9\u306A\u8A2D\u5B9A\u3067\u3059\u3002" },
     dropdown: { default: "\u30C7\u30D5\u30A9\u30EB\u30C8", custom: "\u30AB\u30B9\u30BF\u30E0", dynamic: "\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF", animated: "\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3", playlist: "\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8", theme: "\u30C6\u30FC\u30DE", none: "\u306A\u3057", show: "\u8868\u793A", hide: "\u975E\u8868\u793A", on: "\u30AA\u30F3", off: "\u30AA\u30D5", url: "URL", backgroundSource: "\u80CC\u666F", songCover: "\u66F2\u306E\u30AB\u30D0\u30FC" },
@@ -2890,10 +3255,9 @@
     themedLyrics: "\u4E3B\u9898\u6B4C\u8BCD:",
     lyricsFontSize: "\u6B4C\u8BCD\u5B57\u53F7 (%):",
     lyricsMargin: "\u6B4C\u8BCD\u8FB9\u8DDD (px):",
-    transparentWidth: "\u7A97\u53E3\u63A7\u4EF6\u5BBD\u5EA6 (px):",
-    transparentHeight: "\u7A97\u53E3\u63A7\u4EF6\u9AD8\u5EA6 (px):",
+    windowsControls: "Windows \u7A97\u53E3\u6309\u94AE:",
     aria: { scrollSectionsLeft: "\u5411\u5DE6\u6EDA\u52A8\u5206\u533A", scrollSectionsRight: "\u5411\u53F3\u6EDA\u52A8\u5206\u533A", help: "\u5E2E\u52A9" },
-    sections: { accent: "\u989C\u8272", background: "\u80CC\u666F", artist: "\u827A\u672F\u5BB6", ui: "UI", player: "\u64AD\u653E\u5668", nextSongCard: "\u4E0B\u4E00\u9996\u6B4C", canvasCoverArt: "Canvas Cover Art", playlist: "\u64AD\u653E\u5217\u8868", lyrics: "\u6B4C\u8BCD", transparent: "\u7A97\u53E3\u63A7\u4EF6", config: "\u914D\u7F6E" },
+    sections: { accent: "\u989C\u8272", background: "\u80CC\u666F", artist: "\u827A\u672F\u5BB6", ui: "UI", player: "\u64AD\u653E\u5668", nextSongCard: "\u4E0B\u4E00\u9996\u6B4C\u5361\u7247", canvasCoverArt: "Canvas Cover Art", playlist: "\u64AD\u653E\u5217\u8868", lyrics: "\u6B4C\u8BCD", transparent: "\u7A97\u53E3\u63A7\u4EF6", config: "\u914D\u7F6E" },
     subSections: { performanceGlass: "\u6027\u80FD\u4E0E Glass", animations: "\u52A8\u753B", homescreen: "\u4E3B\u9875", borderRadius: "\u5706\u89D2", sizeShape: "\u5927\u5C0F\u4E0E\u5F62\u72B6", progressVolume: "\u8FDB\u5EA6\u4E0E\u97F3\u91CF", coverArt: "\u5C01\u9762", modes: "\u6A21\u5F0F", styling: "\u6837\u5F0F", translation: "\u7FFB\u8BD1" },
     config: { hint: "\u590D\u5236\u5F53\u524D Liquify \u914D\u7F6E\u4EE5\u5907\u4EFD\u6216\u5206\u4EAB\uFF0C\u6216\u7C98\u8D34\u914D\u7F6E\u5E76\u5E94\u7528\u3002\u81EA\u5B9A\u4E49\u80CC\u666F\u56FE\u7247\u4E0D\u4F1A\u5305\u542B\u5728\u5185\u3002", copy: "\u590D\u5236", reload: "\u52A0\u8F7D\u5F53\u524D", apply: "\u7C98\u8D34\u5E76\u5E94\u7528", copied: "\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F\u3002", copyFailed: "\u65E0\u6CD5\u590D\u5236 - \u8BF7\u9009\u4E2D\u6587\u672C\u540E\u624B\u52A8\u590D\u5236\u3002", invalid: "\u914D\u7F6E\u65E0\u6548\u3002" },
     dropdown: { default: "\u9ED8\u8BA4", custom: "\u81EA\u5B9A\u4E49", dynamic: "\u52A8\u6001", animated: "\u52A8\u753B", playlist: "\u64AD\u653E\u5217\u8868", theme: "\u4E3B\u9898", none: "\u65E0", show: "\u663E\u793A", hide: "\u9690\u85CF", on: "\u5F00", off: "\u5173", url: "URL", backgroundSource: "\u80CC\u666F", songCover: "\u6B4C\u66F2\u5C01\u9762" },
@@ -2943,10 +3307,9 @@
     themedLyrics: "\uD14C\uB9C8 \uAC00\uC0AC:",
     lyricsFontSize: "\uAC00\uC0AC \uAE00\uAF34 \uD06C\uAE30 (%):",
     lyricsMargin: "\uAC00\uC0AC \uC5EC\uBC31 (px):",
-    transparentWidth: "\uCC3D \uCEE8\uD2B8\uB864 \uB108\uBE44 (px):",
-    transparentHeight: "\uCC3D \uCEE8\uD2B8\uB864 \uB192\uC774 (px):",
+    windowsControls: "Windows \uCC3D \uBC84\uD2BC:",
     aria: { scrollSectionsLeft: "\uC139\uC158\uC744 \uC67C\uCABD\uC73C\uB85C \uC2A4\uD06C\uB864", scrollSectionsRight: "\uC139\uC158\uC744 \uC624\uB978\uCABD\uC73C\uB85C \uC2A4\uD06C\uB864", help: "\uB3C4\uC6C0\uB9D0" },
-    sections: { accent: "\uC0C9\uC0C1", background: "\uBC30\uACBD", artist: "\uC544\uD2F0\uC2A4\uD2B8", ui: "UI", player: "\uD50C\uB808\uC774\uC5B4", nextSongCard: "\uB2E4\uC74C \uACE1", canvasCoverArt: "Canvas Cover Art", playlist: "\uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8", lyrics: "\uAC00\uC0AC", transparent: "\uCC3D \uCEE8\uD2B8\uB864", config: "\uAD6C\uC131" },
+    sections: { accent: "\uC0C9\uC0C1", background: "\uBC30\uACBD", artist: "\uC544\uD2F0\uC2A4\uD2B8", ui: "UI", player: "\uD50C\uB808\uC774\uC5B4", nextSongCard: "\uB2E4\uC74C \uACE1 \uCE74\uB4DC", canvasCoverArt: "Canvas Cover Art", playlist: "\uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8", lyrics: "\uAC00\uC0AC", transparent: "\uCC3D \uCEE8\uD2B8\uB864", config: "\uAD6C\uC131" },
     subSections: { performanceGlass: "\uC131\uB2A5 \uBC0F Glass", animations: "\uC560\uB2C8\uBA54\uC774\uC158", homescreen: "\uD648 \uD654\uBA74", borderRadius: "\uBAA8\uC11C\uB9AC \uBC18\uACBD", sizeShape: "\uD06C\uAE30\uC640 \uBAA8\uC591", progressVolume: "\uC9C4\uD589 \uBC0F \uBCFC\uB968", coverArt: "\uCEE4\uBC84 \uC544\uD2B8", modes: "\uBAA8\uB4DC", styling: "\uC2A4\uD0C0\uC77C", translation: "\uBC88\uC5ED" },
     config: { hint: "\uD604\uC7AC Liquify \uAD6C\uC131\uC744 \uBC31\uC5C5\uD558\uAC70\uB098 \uACF5\uC720\uD558\uB824\uBA74 \uBCF5\uC0AC\uD558\uACE0, \uB2E4\uB978 \uAD6C\uC131\uC744 \uBD99\uC5EC\uB123\uC5B4 \uC801\uC6A9\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uC0AC\uC6A9\uC790 \uBC30\uACBD \uC774\uBBF8\uC9C0\uB294 \uD3EC\uD568\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.", copy: "\uBCF5\uC0AC", reload: "\uD604\uC7AC \uD56D\uBAA9 \uBD88\uB7EC\uC624\uAE30", apply: "\uBD99\uC5EC\uB123\uACE0 \uC801\uC6A9", copied: "\uD074\uB9BD\uBCF4\uB4DC\uC5D0 \uBCF5\uC0AC\uB418\uC5C8\uC2B5\uB2C8\uB2E4.", copyFailed: "\uBCF5\uC0AC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4 - \uD14D\uC2A4\uD2B8\uB97C \uC120\uD0DD\uD574 \uC218\uB3D9\uC73C\uB85C \uBCF5\uC0AC\uD558\uC138\uC694.", invalid: "\uC798\uBABB\uB41C \uAD6C\uC131\uC785\uB2C8\uB2E4." },
     dropdown: { default: "\uAE30\uBCF8\uAC12", custom: "\uC0AC\uC6A9\uC790 \uC9C0\uC815", dynamic: "\uB3D9\uC801", animated: "\uC560\uB2C8\uBA54\uC774\uC158", playlist: "\uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8", theme: "\uD14C\uB9C8", none: "\uC5C6\uC74C", show: "\uD45C\uC2DC", hide: "\uC228\uAE30\uAE30", on: "\uCF1C\uAE30", off: "\uB044\uAE30", url: "URL", backgroundSource: "\uBC30\uACBD", songCover: "\uACE1 \uCEE4\uBC84" },
@@ -2974,7 +3337,7 @@
         accentSource: "\u0921\u093E\u092F\u0928\u093E\u092E\u093F\u0915 \u0930\u0902\u0917 \u0915\u0939\u093E\u0901 \u0938\u0947 \u0932\u093F\u090F \u091C\u093E\u090F\u0901: \u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u092C\u0948\u0915\u0917\u094D\u0930\u093E\u0909\u0902\u0921 \u0938\u0947 (\u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F, \u0905\u092A\u0928\u0940 \u091B\u0935\u093F \u092F\u093E URL) \u092F\u093E \u0939\u092E\u0947\u0936\u093E \u0917\u0940\u0924 \u0915\u0935\u0930 \u0938\u0947.",
         accentSatBoost: "\u0915\u0935\u0930 \u0938\u0947 \u0932\u093F\u090F \u0917\u090F \u0930\u0902\u0917\u094B\u0902 \u0915\u094B \u0915\u093F\u0924\u0928\u093E \u0924\u0940\u0935\u094D\u0930 \u0915\u0930\u0928\u093E \u0939\u0948 (\u0915\u0947\u0935\u0932 \u0921\u093E\u092F\u0928\u093E\u092E\u093F\u0915 \u092E\u094B\u0921).",
         accentLightBoost: "\u0915\u0935\u0930 \u0938\u0947 \u0932\u093F\u090F \u0917\u090F \u090F\u0915\u094D\u0938\u0947\u0902\u091F \u0915\u094B \u0915\u093F\u0924\u0928\u093E \u091A\u092E\u0915\u093E\u0928\u093E \u0939\u0948 (\u0915\u0947\u0935\u0932 \u0921\u093E\u092F\u0928\u093E\u092E\u093F\u0915 \u092E\u094B\u0921).",
-        background: "\u0921\u093E\u092F\u0928\u093E\u092E\u093F\u0915 = \u0927\u0941\u0902\u0927\u0932\u093E \u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0915\u0935\u0930, \u090F\u0928\u093F\u092E\u0947\u091F\u0947\u0921 = \u091A\u0932\u0924\u093E \u0917\u094D\u0930\u0947\u0921\u093F\u090F\u0902\u091F, \u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F = \u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F \u091B\u0935\u093F, \u0915\u0938\u094D\u091F\u092E = \u0905\u092A\u0928\u0940 \u091B\u0935\u093F, URL = \u091B\u0935\u093F \u0932\u093F\u0902\u0915.",
+        background: "\u0921\u093E\u092F\u0928\u093E\u092E\u093F\u0915 = \u0927\u0941\u0902\u0927\u0932\u093E \u0935\u0930\u094D\u0924\u092E\u093E\u0928 \u0915\u0935\u0930, \u090F\u0928\u093F\u092E\u0947\u091F\u0947\u0921 = \u091A\u0932\u0924\u093E \u0917\u094D\u0930\u0947\u0921\u093F\u090F\u0902\u091F, \u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F = \u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F \u091B\u0935\u093F, \u0915\u0938\u094D\u091F\u092E = \u0905\u092A\u0928\u0940 \u091B\u0935\u093F \u092F\u093E \u0935\u0940\u0921\u093F\u092F\u094B, URL = \u091B\u0935\u093F \u0932\u093F\u0902\u0915.",
         animatedBackground: "\u0915\u0938\u094D\u091F\u092E, URL \u092F\u093E \u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F \u092C\u0948\u0915\u0917\u094D\u0930\u093E\u0909\u0902\u0921 \u0915\u094B \u0939\u0932\u094D\u0915\u093E \u090F\u0928\u093F\u092E\u0947\u091F \u0915\u0930\u0924\u093E \u0939\u0948.",
         artistBackground: "\u0906\u0930\u094D\u091F\u093F\u0938\u094D\u091F \u092A\u0947\u091C\u094B\u0902 \u0915\u0947 \u092A\u0940\u091B\u0947 \u0915\u094D\u092F\u093E \u0926\u093F\u0916\u0947: \u0925\u0940\u092E \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F, \u0915\u0941\u091B \u0928\u0939\u0940\u0902, \u0905\u092A\u0928\u0940 \u091B\u0935\u093F \u092F\u093E URL.",
         artistScrollBlur: "\u0928\u0940\u091A\u0947 \u0938\u094D\u0915\u094D\u0930\u0949\u0932 \u0915\u0930\u0924\u0947 \u0938\u092E\u092F \u0906\u0930\u094D\u091F\u093F\u0938\u094D\u091F \u0939\u0947\u0921\u0930 \u091B\u0935\u093F \u0915\u0940 \u0927\u0941\u0902\u0927.",
@@ -2997,15 +3360,14 @@
         progressBarCompat: "\u0925\u0940\u092E \u0915\u094B \u092A\u094D\u0930\u094B\u0917\u094D\u0930\u0947\u0938 \u0914\u0930 \u0935\u0949\u0932\u094D\u092F\u0942\u092E \u092C\u093E\u0930 \u0938\u094D\u091F\u093E\u0907\u0932 \u0915\u0930\u0928\u0947 \u0938\u0947 \u0930\u094B\u0915\u0924\u093E \u0939\u0948, \u0924\u093E\u0915\u093F \u0915\u094B\u0908 \u0926\u0942\u0938\u0930\u093E \u090F\u0915\u094D\u0938\u091F\u0947\u0902\u0936\u0928 \u0909\u0928\u094D\u0939\u0947\u0902 \u0928\u093F\u092F\u0902\u0924\u094D\u0930\u093F\u0924 \u0915\u0930 \u0938\u0915\u0947. \u090A\u092A\u0930 \u0915\u0947 \u090A\u0901\u091A\u093E\u0908 \u0914\u0930 \u0930\u0947\u0921\u093F\u092F\u0938 \u0935\u093F\u0915\u0932\u094D\u092A \u091B\u093F\u092A \u091C\u093E\u0924\u0947 \u0939\u0948\u0902.",
         actionBarBox: "\u092A\u094D\u0932\u0947\u0932\u093F\u0938\u094D\u091F \u090F\u0915\u094D\u0936\u0928 \u092C\u093E\u0930 (play/shuffle \u092A\u0902\u0915\u094D\u0924\u093F) \u0915\u094B glass \u092C\u0949\u0915\u094D\u0938 \u092E\u0947\u0902 \u0930\u0916\u0924\u093E \u0939\u0948.",
         themedLyrics: "\u0917\u0940\u0924 \u092A\u0947\u091C \u0915\u094B \u0925\u0940\u092E \u0938\u0947 \u092E\u093F\u0932\u093E\u0924\u093E \u0939\u0948 (Glass + \u090F\u0915\u094D\u0938\u0947\u0902\u091F).",
-        transparentWidth: "\u0935\u093F\u0902\u0921\u094B \u092C\u091F\u0928 \u0915\u0947 \u0932\u093F\u090F \u0906\u0930\u0915\u094D\u0937\u093F\u0924 \u092A\u093E\u0930\u0926\u0930\u094D\u0936\u0940 \u0921\u094D\u0930\u0948\u0917 \u0915\u094D\u0937\u0947\u0924\u094D\u0930 \u0915\u0940 \u091A\u094C\u0921\u093C\u093E\u0908 (\u0915\u0947\u0935\u0932 Windows).",
-        transparentHeight: "\u0935\u093F\u0902\u0921\u094B \u092C\u091F\u0928 \u0915\u0947 \u0932\u093F\u090F \u0906\u0930\u0915\u094D\u0937\u093F\u0924 \u092A\u093E\u0930\u0926\u0930\u094D\u0936\u0940 \u0921\u094D\u0930\u0948\u0917 \u0915\u094D\u0937\u0947\u0924\u094D\u0930 \u0915\u0940 \u090A\u0901\u091A\u093E\u0908 (\u0915\u0947\u0935\u0932 Windows)."
+        windowsControls: "macOS \u091F\u094D\u0930\u0948\u092B\u093C\u093F\u0915 \u0932\u093E\u0907\u091F \u0915\u0940 \u091C\u0917\u0939 Windows \u0935\u093F\u0902\u0921\u094B \u092C\u091F\u0928 \u0926\u093F\u0916\u093E\u0924\u093E \u0939\u0948\u0964"
       },
       sv: {
         accentColor: "Standard anv\xE4nder Spotifys gr\xF6na, Anpassad en fast f\xE4rg, Dynamisk anpassar accentf\xE4rgen till aktuell omslagsbild.",
         accentSource: "Varifr\xE5n de dynamiska f\xE4rgerna tas: fr\xE5n den aktuella bakgrunden (playlist, egen bild eller URL) eller alltid fr\xE5n l\xE5tomslaget.",
         accentSatBoost: "Hur mycket f\xE4rger fr\xE5n omslaget ska f\xF6rst\xE4rkas (endast dynamiskt l\xE4ge).",
         accentLightBoost: "Hur mycket accentf\xE4rgen fr\xE5n omslaget ska ljusas upp (endast dynamiskt l\xE4ge).",
-        background: "Dynamisk = suddigt aktuellt omslag, Animerad = r\xF6rlig gradient, Playlist = playlistbild, Anpassad = egen bild, URL = bildl\xE4nk.",
+        background: "Dynamisk = suddigt aktuellt omslag, Animerad = r\xF6rlig gradient, Playlist = playlistbild, Anpassad = egen bild eller video, URL = bildl\xE4nk.",
         animatedBackground: "Animerar anpassad, URL- eller playlistbakgrund subtilt.",
         artistBackground: "Vad som visas bakom artistsidor: temats standard, inget, egen bild eller bild-URL.",
         artistScrollBlur: "Osk\xE4rpa f\xF6r artistens headerbild n\xE4r du scrollar ned\xE5t.",
@@ -3028,15 +3390,14 @@
         progressBarCompat: "Hindrar temat fr\xE5n att styla progress- och volymf\xE4lten, s\xE5 att ett annat till\xE4gg kan styra dem. D\xF6ljer h\xF6jd- och radiealternativen ovanf\xF6r.",
         actionBarBox: "L\xE4gger playlistens \xE5tg\xE4rdsf\xE4lt (play/shuffle-rad) i en glass-box.",
         themedLyrics: "Stilar l\xE5ttextsidan s\xE5 den matchar temat (Glass + accent).",
-        transparentWidth: "Bredd p\xE5 transparent dragyta reserverad f\xF6r f\xF6nsterknapparna (endast Windows).",
-        transparentHeight: "H\xF6jd p\xE5 transparent dragyta reserverad f\xF6r f\xF6nsterknapparna (endast Windows)."
+        windowsControls: "Visar Windows-f\xF6nsterknapparna i st\xE4llet f\xF6r macOS-trafikljusen."
       },
       ja: {
         accentColor: "\u30C7\u30D5\u30A9\u30EB\u30C8\u306FSpotify\u306E\u7DD1\u3001\u30AB\u30B9\u30BF\u30E0\u306F\u9078\u3093\u3060\u56FA\u5B9A\u8272\u3001\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF\u306F\u73FE\u5728\u306E\u30AB\u30D0\u30FC\u306B\u5408\u308F\u305B\u3066\u30A2\u30AF\u30BB\u30F3\u30C8\u3092\u5909\u3048\u307E\u3059\u3002",
         accentSource: "\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF\u30AB\u30E9\u30FC\u306E\u53D6\u5F97\u5143: \u73FE\u5728\u306E\u80CC\u666F (\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8\u3001\u81EA\u5206\u306E\u753B\u50CF\u3001URL) \u304B\u3001\u5E38\u306B\u66F2\u306E\u30AB\u30D0\u30FC\u3002",
         accentSatBoost: "\u30AB\u30D0\u30FC\u304B\u3089\u53D6\u5F97\u3057\u305F\u8272\u3092\u3069\u308C\u3060\u3051\u5F37\u3081\u308B\u304B\uFF08\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF\u30E2\u30FC\u30C9\u306E\u307F\uFF09\u3002",
         accentLightBoost: "\u30AB\u30D0\u30FC\u304B\u3089\u53D6\u5F97\u3057\u305F\u30A2\u30AF\u30BB\u30F3\u30C8\u3092\u3069\u308C\u3060\u3051\u660E\u308B\u304F\u3059\u308B\u304B\uFF08\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF\u30E2\u30FC\u30C9\u306E\u307F\uFF09\u3002",
-        background: "\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF = \u73FE\u5728\u306E\u30AB\u30D0\u30FC\u3092\u307C\u304B\u3059\u3001\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3 = \u52D5\u304F\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u3001\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8 = \u30D7\u30EC\u30A4\u30EA\u30B9\u30C8\u753B\u50CF\u3001\u30AB\u30B9\u30BF\u30E0 = \u81EA\u5206\u306E\u753B\u50CF\u3001URL = \u753B\u50CF\u30EA\u30F3\u30AF\u3002",
+        background: "\u30C0\u30A4\u30CA\u30DF\u30C3\u30AF = \u73FE\u5728\u306E\u30AB\u30D0\u30FC\u3092\u307C\u304B\u3059\u3001\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3 = \u52D5\u304F\u30B0\u30E9\u30C7\u30FC\u30B7\u30E7\u30F3\u3001\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8 = \u30D7\u30EC\u30A4\u30EA\u30B9\u30C8\u753B\u50CF\u3001\u30AB\u30B9\u30BF\u30E0 = \u81EA\u5206\u306E\u753B\u50CF\u307E\u305F\u306F\u52D5\u753B\u3001URL = \u753B\u50CF\u30EA\u30F3\u30AF\u3002",
         animatedBackground: "\u30AB\u30B9\u30BF\u30E0\u3001URL\u3001\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8\u80CC\u666F\u3092\u3055\u308A\u3052\u306A\u304F\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u3057\u307E\u3059\u3002",
         artistBackground: "\u30A2\u30FC\u30C6\u30A3\u30B9\u30C8\u30DA\u30FC\u30B8\u306E\u80CC\u5F8C\u306B\u8868\u793A\u3059\u308B\u3082\u306E: \u30C6\u30FC\u30DE\u6A19\u6E96\u3001\u306A\u3057\u3001\u81EA\u5206\u306E\u753B\u50CF\u3001\u753B\u50CFURL\u3002",
         artistScrollBlur: "\u4E0B\u3078\u30B9\u30AF\u30ED\u30FC\u30EB\u3059\u308B\u3068\u304D\u306E\u30A2\u30FC\u30C6\u30A3\u30B9\u30C8\u30D8\u30C3\u30C0\u30FC\u753B\u50CF\u306E\u307C\u304B\u3057\u3002",
@@ -3059,15 +3420,14 @@
         progressBarCompat: "\u30C6\u30FC\u30DE\u304C\u9032\u884C\u30D0\u30FC\u3068\u97F3\u91CF\u30D0\u30FC\u306B\u30B9\u30BF\u30A4\u30EB\u3092\u9069\u7528\u3057\u306A\u3044\u3088\u3046\u306B\u3057\u3001\u4ED6\u306E\u62E1\u5F35\u6A5F\u80FD\u304C\u5236\u5FA1\u3067\u304D\u308B\u3088\u3046\u306B\u3057\u307E\u3059\u3002\u4E0A\u306E\u9AD8\u3055\u3068\u89D2\u4E38\u306E\u8A2D\u5B9A\u306F\u975E\u8868\u793A\u306B\u306A\u308A\u307E\u3059\u3002",
         actionBarBox: "\u30D7\u30EC\u30A4\u30EA\u30B9\u30C8\u306E\u30A2\u30AF\u30B7\u30E7\u30F3\u30D0\u30FC\uFF08\u518D\u751F/\u30B7\u30E3\u30C3\u30D5\u30EB\u884C\uFF09\u3092glass\u30DC\u30C3\u30AF\u30B9\u3067\u56F2\u307F\u307E\u3059\u3002",
         themedLyrics: "\u6B4C\u8A5E\u30DA\u30FC\u30B8\u3092\u30C6\u30FC\u30DE\u306B\u5408\u308F\u305B\u3066\u30B9\u30BF\u30A4\u30EB\u3057\u307E\u3059\uFF08Glass + \u30A2\u30AF\u30BB\u30F3\u30C8\uFF09\u3002",
-        transparentWidth: "\u30A6\u30A3\u30F3\u30C9\u30A6\u30DC\u30BF\u30F3\u7528\u306B\u4E88\u7D04\u3055\u308C\u305F\u900F\u660E\u30C9\u30E9\u30C3\u30B0\u9818\u57DF\u306E\u5E45\uFF08Windows\u306E\u307F\uFF09\u3002",
-        transparentHeight: "\u30A6\u30A3\u30F3\u30C9\u30A6\u30DC\u30BF\u30F3\u7528\u306B\u4E88\u7D04\u3055\u308C\u305F\u900F\u660E\u30C9\u30E9\u30C3\u30B0\u9818\u57DF\u306E\u9AD8\u3055\uFF08Windows\u306E\u307F\uFF09\u3002"
+        windowsControls: "macOS\u306E\u4FE1\u53F7\u30DC\u30BF\u30F3\u306E\u4EE3\u308F\u308A\u306BWindows\u306E\u30A6\u30A3\u30F3\u30C9\u30A6\u30DC\u30BF\u30F3\u3092\u8868\u793A\u3057\u307E\u3059\u3002"
       },
       zh: {
         accentColor: "\u9ED8\u8BA4\u4F7F\u7528 Spotify \u7EFF\u8272\uFF0C\u81EA\u5B9A\u4E49\u4F7F\u7528\u4F60\u9009\u62E9\u7684\u56FA\u5B9A\u989C\u8272\uFF0C\u52A8\u6001\u4F1A\u6839\u636E\u5F53\u524D\u5C01\u9762\u8C03\u6574\u5F3A\u8C03\u8272\u3002",
         accentSource: "\u52A8\u6001\u989C\u8272\u7684\u53D6\u8272\u6765\u6E90\uFF1A\u5F53\u524D\u80CC\u666F\uFF08\u64AD\u653E\u5217\u8868\u3001\u81EA\u5B9A\u4E49\u56FE\u7247\u6216 URL\uFF09\uFF0C\u6216\u59CB\u7EC8\u4F7F\u7528\u6B4C\u66F2\u5C01\u9762\u3002",
         accentSatBoost: "\u589E\u5F3A\u4ECE\u5C01\u9762\u63D0\u53D6\u7684\u989C\u8272\u5F3A\u5EA6\uFF08\u4EC5\u52A8\u6001\u6A21\u5F0F\uFF09\u3002",
         accentLightBoost: "\u63D0\u9AD8\u4ECE\u5C01\u9762\u63D0\u53D6\u7684\u5F3A\u8C03\u8272\u4EAE\u5EA6\uFF08\u4EC5\u52A8\u6001\u6A21\u5F0F\uFF09\u3002",
-        background: "\u52A8\u6001 = \u6A21\u7CCA\u5F53\u524D\u5C01\u9762\uFF0C\u52A8\u753B = \u79FB\u52A8\u6E10\u53D8\uFF0C\u64AD\u653E\u5217\u8868 = \u64AD\u653E\u5217\u8868\u56FE\u7247\uFF0C\u81EA\u5B9A\u4E49 = \u81EA\u5DF1\u7684\u56FE\u7247\uFF0CURL = \u56FE\u7247\u94FE\u63A5\u3002",
+        background: "\u52A8\u6001 = \u6A21\u7CCA\u5F53\u524D\u5C01\u9762\uFF0C\u52A8\u753B = \u79FB\u52A8\u6E10\u53D8\uFF0C\u64AD\u653E\u5217\u8868 = \u64AD\u653E\u5217\u8868\u56FE\u7247\uFF0C\u81EA\u5B9A\u4E49 = \u81EA\u5DF1\u7684\u56FE\u7247\u6216\u89C6\u9891\uFF0CURL = \u56FE\u7247\u94FE\u63A5\u3002",
         animatedBackground: "\u8F7B\u5FAE\u52A8\u753B\u5316\u81EA\u5B9A\u4E49\u3001URL \u6216\u64AD\u653E\u5217\u8868\u80CC\u666F\u3002",
         artistBackground: "\u827A\u672F\u5BB6\u9875\u9762\u80CC\u540E\u663E\u793A\u4EC0\u4E48\uFF1A\u4E3B\u9898\u9ED8\u8BA4\u3001\u65E0\u3001\u81EA\u5B9A\u4E49\u56FE\u7247\u6216\u56FE\u7247 URL\u3002",
         artistScrollBlur: "\u5411\u4E0B\u6EDA\u52A8\u65F6\u827A\u672F\u5BB6\u6807\u9898\u56FE\u7247\u7684\u6A21\u7CCA\u7A0B\u5EA6\u3002",
@@ -3090,15 +3450,14 @@
         progressBarCompat: "\u963B\u6B62\u4E3B\u9898\u5BF9\u8FDB\u5EA6\u6761\u548C\u97F3\u91CF\u6761\u5E94\u7528\u6837\u5F0F\uFF0C\u4EE5\u4FBF\u5176\u4ED6\u6269\u5C55\u63A7\u5236\u5B83\u4EEC\u3002\u4F1A\u9690\u85CF\u4E0A\u65B9\u7684\u9AD8\u5EA6\u548C\u5706\u89D2\u9009\u9879\u3002",
         actionBarBox: "\u7528 glass \u6846\u5305\u4F4F\u64AD\u653E\u5217\u8868\u64CD\u4F5C\u680F\uFF08\u64AD\u653E/\u968F\u673A\u884C\uFF09\u3002",
         themedLyrics: "\u5C06\u6B4C\u8BCD\u9875\u9762\u6837\u5F0F\u4E0E\u4E3B\u9898\u5339\u914D\uFF08Glass + \u5F3A\u8C03\u8272\uFF09\u3002",
-        transparentWidth: "\u4E3A\u7A97\u53E3\u6309\u94AE\u4FDD\u7559\u7684\u900F\u660E\u62D6\u62FD\u533A\u57DF\u5BBD\u5EA6\uFF08\u4EC5 Windows\uFF09\u3002",
-        transparentHeight: "\u4E3A\u7A97\u53E3\u6309\u94AE\u4FDD\u7559\u7684\u900F\u660E\u62D6\u62FD\u533A\u57DF\u9AD8\u5EA6\uFF08\u4EC5 Windows\uFF09\u3002"
+        windowsControls: "\u663E\u793A Windows \u7A97\u53E3\u6309\u94AE\u800C\u4E0D\u662F macOS \u7EA2\u7EFF\u706F\u3002"
       },
       ko: {
         accentColor: "\uAE30\uBCF8\uAC12\uC740 Spotify \uCD08\uB85D\uC0C9, \uC0AC\uC6A9\uC790 \uC9C0\uC815\uC740 \uACE0\uC815 \uC0C9\uC0C1, \uB3D9\uC801\uC740 \uD604\uC7AC \uCEE4\uBC84\uC5D0 \uB9DE\uCDB0 \uAC15\uC870\uC0C9\uC744 \uC870\uC815\uD569\uB2C8\uB2E4.",
         accentSource: "\uB3D9\uC801 \uC0C9\uC0C1\uC744 \uAC00\uC838\uC62C \uC774\uBBF8\uC9C0: \uD604\uC7AC \uBC30\uACBD(\uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8, \uB0B4 \uC774\uBBF8\uC9C0 \uB610\uB294 URL) \uB610\uB294 \uD56D\uC0C1 \uACE1 \uCEE4\uBC84.",
         accentSatBoost: "\uCEE4\uBC84\uC5D0\uC11C \uAC00\uC838\uC628 \uC0C9\uC0C1\uC744 \uC5BC\uB9C8\uB098 \uAC15\uD558\uAC8C \uD560\uC9C0 \uC124\uC815\uD569\uB2C8\uB2E4(\uB3D9\uC801 \uBAA8\uB4DC\uB9CC).",
         accentLightBoost: "\uCEE4\uBC84\uC5D0\uC11C \uAC00\uC838\uC628 \uAC15\uC870\uC0C9\uC744 \uC5BC\uB9C8\uB098 \uBC1D\uAC8C \uD560\uC9C0 \uC124\uC815\uD569\uB2C8\uB2E4(\uB3D9\uC801 \uBAA8\uB4DC\uB9CC).",
-        background: "\uB3D9\uC801 = \uD604\uC7AC \uCEE4\uBC84 \uD750\uB9BC, \uC560\uB2C8\uBA54\uC774\uC158 = \uC6C0\uC9C1\uC774\uB294 \uADF8\uB77C\uB370\uC774\uC158, \uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8 = \uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8 \uC774\uBBF8\uC9C0, \uC0AC\uC6A9\uC790 \uC9C0\uC815 = \uB0B4 \uC774\uBBF8\uC9C0, URL = \uC774\uBBF8\uC9C0 \uB9C1\uD06C.",
+        background: "\uB3D9\uC801 = \uD604\uC7AC \uCEE4\uBC84 \uD750\uB9BC, \uC560\uB2C8\uBA54\uC774\uC158 = \uC6C0\uC9C1\uC774\uB294 \uADF8\uB77C\uB370\uC774\uC158, \uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8 = \uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8 \uC774\uBBF8\uC9C0, \uC0AC\uC6A9\uC790 \uC9C0\uC815 = \uB0B4 \uC774\uBBF8\uC9C0 \uB610\uB294 \uB3D9\uC601\uC0C1, URL = \uC774\uBBF8\uC9C0 \uB9C1\uD06C.",
         animatedBackground: "\uC0AC\uC6A9\uC790 \uC9C0\uC815, URL \uB610\uB294 \uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8 \uBC30\uACBD\uC744 \uC740\uC740\uD558\uAC8C \uC560\uB2C8\uBA54\uC774\uC158\uD569\uB2C8\uB2E4.",
         artistBackground: "\uC544\uD2F0\uC2A4\uD2B8 \uD398\uC774\uC9C0 \uB4A4\uC5D0 \uD45C\uC2DC\uD560 \uD56D\uBAA9: \uD14C\uB9C8 \uAE30\uBCF8\uAC12, \uC5C6\uC74C, \uB0B4 \uC774\uBBF8\uC9C0 \uB610\uB294 \uC774\uBBF8\uC9C0 URL.",
         artistScrollBlur: "\uC544\uB798\uB85C \uC2A4\uD06C\uB864\uD560 \uB54C \uC544\uD2F0\uC2A4\uD2B8 \uD5E4\uB354 \uC774\uBBF8\uC9C0\uC758 \uD750\uB9BC \uC815\uB3C4.",
@@ -3121,8 +3480,7 @@
         progressBarCompat: "\uD14C\uB9C8\uAC00 \uC9C4\uD589 \uBC14\uC640 \uBCFC\uB968 \uBC14\uC5D0 \uC2A4\uD0C0\uC77C\uC744 \uC801\uC6A9\uD558\uC9C0 \uC54A\uB3C4\uB85D \uD558\uC5EC \uB2E4\uB978 \uD655\uC7A5\uC774 \uC81C\uC5B4\uD560 \uC218 \uC788\uAC8C \uD569\uB2C8\uB2E4. \uC704\uC758 \uB192\uC774\uC640 \uBC18\uACBD \uC635\uC158\uC774 \uC228\uACA8\uC9D1\uB2C8\uB2E4.",
         actionBarBox: "\uD50C\uB808\uC774\uB9AC\uC2A4\uD2B8 \uC561\uC158 \uBC14(\uC7AC\uC0DD/\uC154\uD50C \uD589)\uB97C glass \uBC15\uC2A4\uB85C \uAC10\uC309\uB2C8\uB2E4.",
         themedLyrics: "\uAC00\uC0AC \uD398\uC774\uC9C0\uB97C \uD14C\uB9C8\uC5D0 \uB9DE\uAC8C \uC2A4\uD0C0\uC77C\uB9C1\uD569\uB2C8\uB2E4(Glass + \uAC15\uC870\uC0C9).",
-        transparentWidth: "\uCC3D \uBC84\uD2BC\uC6A9 \uD22C\uBA85 \uB4DC\uB798\uADF8 \uC601\uC5ED\uC758 \uB108\uBE44\uC785\uB2C8\uB2E4(Windows \uC804\uC6A9).",
-        transparentHeight: "\uCC3D \uBC84\uD2BC\uC6A9 \uD22C\uBA85 \uB4DC\uB798\uADF8 \uC601\uC5ED\uC758 \uB192\uC774\uC785\uB2C8\uB2E4(Windows \uC804\uC6A9)."
+        windowsControls: "macOS \uC2E0\uD638\uB4F1 \uBC84\uD2BC \uB300\uC2E0 Windows \uCC3D \uBC84\uD2BC\uC744 \uD45C\uC2DC\uD569\uB2C8\uB2E4."
       }
     };
     return tips[lang] || settingsCopy.tooltips;
@@ -3143,7 +3501,7 @@
       sections: { language: "\u042F\u0437\u044B\u043A" },
       subSections: { kawarp: "\u0410\u043D\u0438\u043C\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 \u0444\u043E\u043D", sidebars: "\u0411\u043E\u043A\u043E\u0432\u044B\u0435 \u043F\u0430\u043D\u0435\u043B\u0438", vinyl: "\u0412\u0438\u043D\u0438\u043B" },
       vinyl: { npv: "\u0412\u0438\u043D\u0438\u043B \u0432 \u0431\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438:", playbar: "\u0412\u0438\u043D\u0438\u043B \u0432 \u043F\u043B\u0435\u0435\u0440\u0435:", cinema: "\u0412\u0438\u043D\u0438\u043B \u0432 \u043A\u0438\u043D\u043E\u0440\u0435\u0436\u0438\u043C\u0435:", miniPlayer: "\u0412\u0438\u043D\u0438\u043B \u0432 \u043C\u0438\u043D\u0438-\u043F\u043B\u0435\u0435\u0440\u0435:", speed: "\u0421\u0435\u043A\u0443\u043D\u0434 \u043D\u0430 \u043E\u0431\u043E\u0440\u043E\u0442:" },
-      dropdown: { engineTiles: "\u041A\u043B\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043A\u0438\u0439" },
+      dropdown: { engineKawarp: "Kawarp (WebGL)", engineTiles: "\u041A\u043B\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043A\u0438\u0439" },
       ui: { leftSidebarBlur: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 \u0437\u0430 \u043B\u0435\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u044C\u044E:", leftSidebarBlurAmount: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 \u043B\u0435\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438 (px):", rightSidebarBlur: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 \u0437\u0430 \u043F\u0440\u0430\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u044C\u044E:", rightSidebarBlurAmount: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 \u043F\u0440\u0430\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438 (px):", localFilesTransparent: "\u041F\u0440\u043E\u0437\u0440\u0430\u0447\u043D\u0430\u044F \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0445 \u0444\u0430\u0439\u043B\u043E\u0432:" },
       tooltips: {
         language: "\xAB\u041A\u0430\u043A \u0432 Spotify\xBB \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442 \u044F\u0437\u044B\u043A \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F; \xAB\u041F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u0441\u043A\u0438\u0439\xBB \u0437\u0430\u043A\u0440\u0435\u043F\u043B\u044F\u0435\u0442 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0439 \u0432\u0430\u043C\u0438 \u044F\u0437\u044B\u043A.",
@@ -3168,7 +3526,7 @@
       sections: { language: "Idioma" },
       subSections: { kawarp: "Fondo animado", sidebars: "Barras laterales", vinyl: "Vinilo" },
       vinyl: { npv: "Vinilo en la barra lateral:", playbar: "Vinilo en el reproductor:", cinema: "Vinilo en modo cine:", miniPlayer: "Vinilo en el minirreproductor:", speed: "Segundos por vuelta:" },
-      dropdown: { engineTiles: "Cl\xE1sico" },
+      dropdown: { engineKawarp: "Kawarp (WebGL)", engineTiles: "Cl\xE1sico" },
       ui: { leftSidebarBlur: "Desenfoque tras la barra izquierda:", leftSidebarBlurAmount: "Desenfoque barra izquierda (px):", rightSidebarBlur: "Desenfoque tras la barra derecha:", rightSidebarBlurAmount: "Desenfoque barra derecha (px):", localFilesTransparent: "Tarjeta de archivos locales transparente:" },
       tooltips: {
         language: "\xABSeguir a Spotify\xBB usa el idioma de la aplicaci\xF3n; \xABPersonalizado\xBB fija el panel en el que elijas.",
@@ -3193,7 +3551,7 @@
       sections: { language: "Idioma" },
       subSections: { kawarp: "Fundo animado", sidebars: "Barras laterais", vinyl: "Vinil" },
       vinyl: { npv: "Vinil na barra lateral:", playbar: "Vinil no player:", cinema: "Vinil no modo cinema:", miniPlayer: "Vinil no mini player:", speed: "Segundos por volta:" },
-      dropdown: { engineTiles: "Cl\xE1ssico" },
+      dropdown: { engineKawarp: "Kawarp (WebGL)", engineTiles: "Cl\xE1ssico" },
       ui: { leftSidebarBlur: "Desfoque atr\xE1s da barra esquerda:", leftSidebarBlurAmount: "Desfoque da barra esquerda (px):", rightSidebarBlur: "Desfoque atr\xE1s da barra direita:", rightSidebarBlurAmount: "Desfoque da barra direita (px):", localFilesTransparent: "Cart\xE3o de arquivos locais transparente:" },
       tooltips: {
         language: "\xABSeguir o Spotify\xBB usa o idioma do aplicativo; \xABPersonalizado\xBB fixa o painel no que voc\xEA escolher.",
@@ -3218,7 +3576,7 @@
       sections: { language: "Dil" },
       subSections: { kawarp: "Animasyonlu arka plan", sidebars: "Kenar \xE7ubuklar\u0131", vinyl: "Plak" },
       vinyl: { npv: "Kenar \xE7ubu\u011Funda plak:", playbar: "Oynat\u0131c\u0131da plak:", cinema: "Sinema modunda plak:", miniPlayer: "Mini oynat\u0131c\u0131da plak:", speed: "Tur ba\u015F\u0131na saniye:" },
-      dropdown: { engineTiles: "Klasik" },
+      dropdown: { engineKawarp: "Kawarp (WebGL)", engineTiles: "Klasik" },
       ui: { leftSidebarBlur: "Sol kenar \xE7ubu\u011Funun arkas\u0131n\u0131 bulan\u0131kla\u015Ft\u0131r:", leftSidebarBlurAmount: "Sol kenar \xE7ubu\u011Fu bulan\u0131kl\u0131\u011F\u0131 (px):", rightSidebarBlur: "Sa\u011F kenar \xE7ubu\u011Funun arkas\u0131n\u0131 bulan\u0131kla\u015Ft\u0131r:", rightSidebarBlurAmount: "Sa\u011F kenar \xE7ubu\u011Fu bulan\u0131kl\u0131\u011F\u0131 (px):", localFilesTransparent: "\u015Eeffaf yerel dosyalar kart\u0131:" },
       tooltips: {
         language: "\xABSpotify'\u0131 takip et\xBB uygulaman\u0131n dilini kullan\u0131r; \xAB\xD6zel\xBB paneli se\xE7ti\u011Finiz dile sabitler.",
@@ -3357,6 +3715,229 @@
   for (const code of Object.keys(LATE_STRINGS)) {
     liquifyTranslations[code] = deepMerge(liquifyTranslations[code] || settingsCopy, LATE_STRINGS[code]);
   }
+  var GAP_STRINGS = {
+    de: {
+      fontPicker: { search: "Schriftarten suchen...", all: "Alle", empty: "Keine Schriftarten gefunden", spotifyDefault: "Spotify-Standard", categories: { "sans-serif": "Serifenlos", serif: "Mit Serifen", display: "Zierschriften", handwriting: "Handschrift", monospace: "Festbreite" } }
+    },
+    ru: {
+      subSections: { typography: "\u0422\u0438\u043F\u043E\u0433\u0440\u0430\u0444\u0438\u043A\u0430" },
+      ui: { bodyFont: "\u0428\u0440\u0438\u0444\u0442 \u0442\u0435\u043A\u0441\u0442\u0430:", headingFont: "\u0428\u0440\u0438\u0444\u0442 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u043E\u0432:" },
+      tooltips: { bodyFont: "\u0417\u0430\u043C\u0435\u043D\u044F\u0435\u0442 \u0448\u0440\u0438\u0444\u0442 Spotify \u0432\u0435\u0437\u0434\u0435, \u043A\u0440\u043E\u043C\u0435 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u043E\u0432 \u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0439.", headingFont: "\u0417\u0430\u043C\u0435\u043D\u044F\u0435\u0442 \u0448\u0440\u0438\u0444\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0443 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u043E\u0432 \u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0439." },
+      fontPicker: { search: "\u041F\u043E\u0438\u0441\u043A \u0448\u0440\u0438\u0444\u0442\u043E\u0432...", all: "\u0412\u0441\u0435", empty: "\u0428\u0440\u0438\u0444\u0442\u044B \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B", spotifyDefault: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043D\u044B\u0439 Spotify", categories: { "sans-serif": "\u0411\u0435\u0437 \u0437\u0430\u0441\u0435\u0447\u0435\u043A", serif: "\u0421 \u0437\u0430\u0441\u0435\u0447\u043A\u0430\u043C\u0438", display: "\u0414\u0435\u043A\u043E\u0440\u0430\u0442\u0438\u0432\u043D\u044B\u0435", handwriting: "\u0420\u0443\u043A\u043E\u043F\u0438\u0441\u043D\u044B\u0435", monospace: "\u041C\u043E\u043D\u043E\u0448\u0438\u0440\u0438\u043D\u043D\u044B\u0435" } }
+    },
+    es: {
+      subSections: { typography: "Tipograf\xEDa" },
+      ui: { bodyFont: "Fuente del texto:", headingFont: "Fuente de los t\xEDtulos:" },
+      tooltips: { bodyFont: "Sustituye la tipograf\xEDa de Spotify en todas partes excepto en encabezados y t\xEDtulos.", headingFont: "Sustituye la tipograf\xEDa solo en encabezados y t\xEDtulos." },
+      sections: { config: "Configuraci\xF3n" },
+      fontPicker: { search: "Buscar fuentes...", all: "Todas", empty: "No se encontraron fuentes", spotifyDefault: "Predeterminada de Spotify", categories: { "sans-serif": "Sans serif", serif: "Serif", display: "Decorativas", handwriting: "Manuscritas", monospace: "Monoespaciadas" } }
+    },
+    pt: {
+      subSections: { typography: "Tipografia" },
+      ui: { bodyFont: "Fonte do texto:", headingFont: "Fonte dos t\xEDtulos:" },
+      tooltips: { bodyFont: "Substitui a fonte do Spotify em todos os lugares, exceto em cabe\xE7alhos e t\xEDtulos.", headingFont: "Substitui a fonte apenas em cabe\xE7alhos e t\xEDtulos." },
+      sections: { config: "Configura\xE7\xE3o" },
+      fontPicker: { search: "Buscar fontes...", all: "Todas", empty: "Nenhuma fonte encontrada", spotifyDefault: "Padr\xE3o do Spotify", categories: { "sans-serif": "Sem serifa", serif: "Com serifa", display: "Decorativas", handwriting: "Manuscritas", monospace: "Monoespa\xE7adas" } }
+    },
+    tr: {
+      subSections: { typography: "Tipografi" },
+      ui: { bodyFont: "Metin yaz\u0131 tipi:", headingFont: "Ba\u015Fl\u0131k yaz\u0131 tipi:" },
+      tooltips: { bodyFont: "Ba\u015Fl\u0131klar ve adlar d\u0131\u015F\u0131nda her yerde Spotify'\u0131n yaz\u0131 tipini de\u011Fi\u015Ftirir.", headingFont: "Yaln\u0131zca ba\u015Fl\u0131klar\u0131n ve adlar\u0131n yaz\u0131 tipini de\u011Fi\u015Ftirir." },
+      sections: { config: "Yap\u0131land\u0131rma", playlist: "\xC7alma listesi" },
+      dropdown: { playlist: "\xC7alma listesi" },
+      fontPicker: { search: "Yaz\u0131 tipi ara...", all: "T\xFCm\xFC", empty: "Yaz\u0131 tipi bulunamad\u0131", spotifyDefault: "Spotify varsay\u0131lan\u0131", categories: { "sans-serif": "Sans serif", serif: "Serif", display: "Dekoratif", handwriting: "El yaz\u0131s\u0131", monospace: "E\u015F aral\u0131kl\u0131" } }
+    },
+    hi: {
+      subSections: { typography: "\u091F\u093E\u0907\u092A\u094B\u0917\u094D\u0930\u093E\u092B\u093C\u0940" },
+      ui: { bodyFont: "\u092C\u0949\u0921\u0940 \u092B\u093C\u0949\u0928\u094D\u091F:", headingFont: "\u0939\u0947\u0921\u093F\u0902\u0917 \u092B\u093C\u0949\u0928\u094D\u091F:" },
+      tooltips: { bodyFont: "\u0939\u0947\u0921\u093F\u0902\u0917 \u0914\u0930 \u0936\u0940\u0930\u094D\u0937\u0915\u094B\u0902 \u0915\u094B \u091B\u094B\u0921\u093C\u0915\u0930 \u0939\u0930 \u091C\u0917\u0939 Spotify \u0915\u093E \u091F\u093E\u0907\u092A\u092B\u093C\u0947\u0938 \u092C\u0926\u0932\u0924\u093E \u0939\u0948.", headingFont: "\u0915\u0947\u0935\u0932 \u0939\u0947\u0921\u093F\u0902\u0917 \u0914\u0930 \u0936\u0940\u0930\u094D\u0937\u0915\u094B\u0902 \u0915\u093E \u091F\u093E\u0907\u092A\u092B\u093C\u0947\u0938 \u092C\u0926\u0932\u0924\u093E \u0939\u0948." },
+      fontPicker: { search: "\u092B\u093C\u0949\u0928\u094D\u091F \u0916\u094B\u091C\u0947\u0902...", all: "\u0938\u092D\u0940", empty: "\u0915\u094B\u0908 \u092B\u093C\u0949\u0928\u094D\u091F \u0928\u0939\u0940\u0902 \u092E\u093F\u0932\u093E", spotifyDefault: "Spotify \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F", categories: { "sans-serif": "\u0938\u0948\u0928\u094D\u0938-\u0938\u0947\u0930\u093F\u092B\u093C", serif: "\u0938\u0947\u0930\u093F\u092B\u093C", display: "\u0921\u093F\u0938\u094D\u092A\u094D\u0932\u0947", handwriting: "\u0939\u0938\u094D\u0924\u0932\u093F\u0916\u093F\u0924", monospace: "\u092E\u094B\u0928\u094B\u0938\u094D\u092A\u0947\u0938" } }
+    },
+    sv: {
+      subSections: { typography: "Typografi" },
+      ui: { bodyFont: "Typsnitt f\xF6r br\xF6dtext:", headingFont: "Typsnitt f\xF6r rubriker:" },
+      tooltips: { bodyFont: "Ers\xE4tter Spotifys typsnitt \xF6verallt utom i rubriker och titlar.", headingFont: "Ers\xE4tter typsnittet endast i rubriker och titlar." },
+      sections: { playlist: "Spellista" },
+      dropdown: { playlist: "Spellista" },
+      fontPicker: { search: "S\xF6k typsnitt...", all: "Alla", empty: "Inga typsnitt hittades", spotifyDefault: "Spotifys standard", categories: { "sans-serif": "Sans serif", serif: "Serif", display: "Display", handwriting: "Handskrift", monospace: "Fast bredd" } }
+    },
+    ja: {
+      subSections: { typography: "\u30BF\u30A4\u30DD\u30B0\u30E9\u30D5\u30A3" },
+      ui: { bodyFont: "\u672C\u6587\u30D5\u30A9\u30F3\u30C8:", headingFont: "\u898B\u51FA\u3057\u30D5\u30A9\u30F3\u30C8:" },
+      tooltips: { bodyFont: "\u898B\u51FA\u3057\u3068\u30BF\u30A4\u30C8\u30EB\u4EE5\u5916\u306E\u3059\u3079\u3066\u306E\u5834\u6240\u3067Spotify\u306E\u66F8\u4F53\u3092\u7F6E\u304D\u63DB\u3048\u307E\u3059\u3002", headingFont: "\u898B\u51FA\u3057\u3068\u30BF\u30A4\u30C8\u30EB\u306E\u66F8\u4F53\u306E\u307F\u3092\u7F6E\u304D\u63DB\u3048\u307E\u3059\u3002" },
+      fontPicker: { search: "\u30D5\u30A9\u30F3\u30C8\u3092\u691C\u7D22...", all: "\u3059\u3079\u3066", empty: "\u30D5\u30A9\u30F3\u30C8\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093", spotifyDefault: "Spotify\u306E\u30C7\u30D5\u30A9\u30EB\u30C8", categories: { "sans-serif": "\u30B5\u30F3\u30BB\u30EA\u30D5", serif: "\u30BB\u30EA\u30D5", display: "\u30C7\u30A3\u30B9\u30D7\u30EC\u30A4", handwriting: "\u624B\u66F8\u304D", monospace: "\u7B49\u5E45" } }
+    },
+    zh: {
+      subSections: { typography: "\u5B57\u4F53\u6392\u5370" },
+      ui: { bodyFont: "\u6B63\u6587\u5B57\u4F53:", headingFont: "\u6807\u9898\u5B57\u4F53:" },
+      tooltips: { bodyFont: "\u66FF\u6362\u9664\u6807\u9898\u548C\u540D\u79F0\u5916\u6240\u6709\u4F4D\u7F6E\u7684 Spotify \u5B57\u4F53\u3002", headingFont: "\u4EC5\u66FF\u6362\u6807\u9898\u548C\u540D\u79F0\u7684\u5B57\u4F53\u3002" },
+      fontPicker: { search: "\u641C\u7D22\u5B57\u4F53...", all: "\u5168\u90E8", empty: "\u672A\u627E\u5230\u5B57\u4F53", spotifyDefault: "Spotify \u9ED8\u8BA4", categories: { "sans-serif": "\u65E0\u886C\u7EBF", serif: "\u886C\u7EBF", display: "\u5C55\u793A", handwriting: "\u624B\u5199", monospace: "\u7B49\u5BBD" } }
+    },
+    ko: {
+      subSections: { typography: "\uD0C0\uC774\uD3EC\uADF8\uB798\uD53C" },
+      ui: { bodyFont: "\uBCF8\uBB38 \uAE00\uAF34:", headingFont: "\uC81C\uBAA9 \uAE00\uAF34:" },
+      tooltips: { bodyFont: "\uC81C\uBAA9\uACFC \uD0C0\uC774\uD2C0\uC744 \uC81C\uC678\uD55C \uBAA8\uB4E0 \uACF3\uC5D0\uC11C Spotify \uC11C\uCCB4\uB97C \uBC14\uAFC9\uB2C8\uB2E4.", headingFont: "\uC81C\uBAA9\uACFC \uD0C0\uC774\uD2C0\uC758 \uC11C\uCCB4\uB9CC \uBC14\uAFC9\uB2C8\uB2E4." },
+      fontPicker: { search: "\uAE00\uAF34 \uAC80\uC0C9...", all: "\uC804\uCCB4", empty: "\uAE00\uAF34\uC744 \uCC3E\uC744 \uC218 \uC5C6\uC74C", spotifyDefault: "Spotify \uAE30\uBCF8\uAC12", categories: { "sans-serif": "\uC0B0\uC138\uB9AC\uD504", serif: "\uC138\uB9AC\uD504", display: "\uB514\uC2A4\uD50C\uB808\uC774", handwriting: "\uC190\uAE00\uC528", monospace: "\uACE0\uC815\uD3ED" } }
+    }
+  };
+  for (const code of Object.keys(GAP_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], GAP_STRINGS[code]);
+  }
+  var PLAYER_EXTRA_STRINGS = {
+    de: {
+      vinyl: { grooves: "Rillen:", label: "Plattenmitte:", tonearm: "Tonarm:" },
+      playbarBlur: "Playbar-Unsch\xE4rfe (px):",
+      coverFlip: "Cover beim Songwechsel drehen:",
+      tooltips: { vinylGrooves: "Zeigt die feinen Rillen auf der Platte.", vinylLabel: "Zeigt die farbige Mitte der Platte mit dem Loch.", vinylTonearm: "Legt einen Tonarm an die Platte, der beim Abspielen aufsetzt und bei Pause zur\xFCckschwenkt.", playbarBlur: "Wie stark der Hintergrund hinter dem schwebenden Player weichgezeichnet wird.", coverFlip: "Dreht das Cover in der Playbar beim Songwechsel wie eine Karte um, mit leichtem Nachfedern." }
+    },
+    ru: {
+      vinyl: { grooves: "\u0414\u043E\u0440\u043E\u0436\u043A\u0438:", label: "\u0426\u0435\u043D\u0442\u0440 \u043F\u043B\u0430\u0441\u0442\u0438\u043D\u043A\u0438:", tonearm: "\u0422\u043E\u043D\u0430\u0440\u043C:" },
+      playbarBlur: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 \u043F\u043B\u0435\u0435\u0440\u0430 (px):",
+      coverFlip: "\u041F\u0435\u0440\u0435\u0432\u043E\u0440\u043E\u0442 \u043E\u0431\u043B\u043E\u0436\u043A\u0438 \u043F\u0440\u0438 \u0441\u043C\u0435\u043D\u0435 \u0442\u0440\u0435\u043A\u0430:",
+      tooltips: { vinylGrooves: "\u041F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u0442\u043E\u043D\u043A\u0438\u0435 \u0434\u043E\u0440\u043E\u0436\u043A\u0438 \u043D\u0430 \u043F\u043B\u0430\u0441\u0442\u0438\u043D\u043A\u0435.", vinylLabel: "\u041F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u0446\u0432\u0435\u0442\u043D\u043E\u0439 \u0446\u0435\u043D\u0442\u0440 \u043F\u043B\u0430\u0441\u0442\u0438\u043D\u043A\u0438 \u0441 \u043E\u0442\u0432\u0435\u0440\u0441\u0442\u0438\u0435\u043C.", vinylTonearm: "\u0414\u043E\u0431\u0430\u0432\u043B\u044F\u0435\u0442 \u0442\u043E\u043D\u0430\u0440\u043C, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F \u043D\u0430 \u043F\u043B\u0430\u0441\u0442\u0438\u043D\u043A\u0443 \u0432\u043E \u0432\u0440\u0435\u043C\u044F \u0432\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u0438 \u043E\u0442\u0432\u043E\u0434\u0438\u0442\u0441\u044F \u043D\u0430 \u043F\u0430\u0443\u0437\u0435.", playbarBlur: "\u041D\u0430\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0441\u0438\u043B\u044C\u043D\u043E \u0440\u0430\u0437\u043C\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u0444\u043E\u043D \u0437\u0430 \u043F\u043B\u0430\u0432\u0430\u044E\u0449\u0438\u043C \u043F\u043B\u0435\u0435\u0440\u043E\u043C.", coverFlip: "\u041F\u0435\u0440\u0435\u0432\u043E\u0440\u0430\u0447\u0438\u0432\u0430\u0435\u0442 \u043E\u0431\u043B\u043E\u0436\u043A\u0443 \u0432 \u043F\u043B\u0435\u0435\u0440\u0435, \u043A\u0430\u043A \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443, \u043F\u0440\u0438 \u0441\u043C\u0435\u043D\u0435 \u0442\u0440\u0435\u043A\u0430 \u2014 \u0441 \u043B\u0451\u0433\u043A\u0438\u043C \u043E\u0442\u0441\u043A\u043E\u043A\u043E\u043C." }
+    },
+    es: {
+      vinyl: { grooves: "Surcos:", label: "Centro del disco:", tonearm: "Brazo del tocadiscos:" },
+      playbarBlur: "Desenfoque del reproductor (px):",
+      coverFlip: "Girar la portada al cambiar de canci\xF3n:",
+      tooltips: { vinylGrooves: "Muestra los finos surcos del disco.", vinylLabel: "Muestra el centro de color del disco con su orificio.", vinylTonearm: "A\xF1ade un brazo que se apoya sobre el disco mientras suena la m\xFAsica y se retira en pausa.", playbarBlur: "Cu\xE1nto se desenfoca el contenido detr\xE1s del reproductor flotante.", coverFlip: "Gira la portada del reproductor como una carta al cambiar de canci\xF3n, con un ligero rebote." }
+    },
+    pt: {
+      vinyl: { grooves: "Sulcos:", label: "Centro do disco:", tonearm: "Bra\xE7o do toca-discos:" },
+      playbarBlur: "Desfoque do player (px):",
+      coverFlip: "Girar a capa ao trocar de m\xFAsica:",
+      tooltips: { vinylGrooves: "Mostra os sulcos finos do disco.", vinylLabel: "Mostra o centro colorido do disco com o furo.", vinylTonearm: "Adiciona um bra\xE7o que pousa no disco enquanto a m\xFAsica toca e se afasta na pausa.", playbarBlur: "Quanto o conte\xFAdo atr\xE1s do player flutuante \xE9 desfocado.", coverFlip: "Gira a capa do player como uma carta ao trocar de m\xFAsica, com um leve quique." }
+    },
+    tr: {
+      vinyl: { grooves: "Oluklar:", label: "Plak ortas\u0131:", tonearm: "Pikap kolu:" },
+      playbarBlur: "\xC7alar bulan\u0131kl\u0131\u011F\u0131 (px):",
+      coverFlip: "\u015Eark\u0131 de\u011Fi\u015Fince kapa\u011F\u0131 \xE7evir:",
+      tooltips: { vinylGrooves: "Pla\u011F\u0131n \xFCzerindeki ince oluklar\u0131 g\xF6sterir.", vinylLabel: "Pla\u011F\u0131n renkli ortas\u0131n\u0131 deli\u011Fiyle birlikte g\xF6sterir.", vinylTonearm: "M\xFCzik \xE7alarken pla\u011Fa inen ve duraklat\u0131nca geri d\xF6nen bir pikap kolu ekler.", playbarBlur: "Kayan \xE7alar\u0131n arkas\u0131ndaki i\xE7eri\u011Fin ne kadar bulan\u0131kla\u015Ft\u0131r\u0131laca\u011F\u0131.", coverFlip: "\u015Eark\u0131 de\u011Fi\u015Fti\u011Finde \xE7alardaki kapa\u011F\u0131 bir kart gibi \xE7evirir, hafif bir sekmeyle." }
+    },
+    hi: {
+      vinyl: { grooves: "\u0917\u094D\u0930\u0942\u0935\u094D\u0938:", label: "\u0930\u093F\u0915\u0949\u0930\u094D\u0921 \u0915\u093E \u0915\u0947\u0902\u0926\u094D\u0930:", tonearm: "\u091F\u094B\u0928\u0906\u0930\u094D\u092E:" },
+      playbarBlur: "\u092A\u094D\u0932\u0947\u092C\u093E\u0930 \u092C\u094D\u0932\u0930 (px):",
+      coverFlip: "\u0917\u093E\u0928\u093E \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u0915\u0935\u0930 \u092A\u0932\u091F\u0947\u0902:",
+      tooltips: { vinylGrooves: "\u0930\u093F\u0915\u0949\u0930\u094D\u0921 \u092A\u0930 \u092C\u093E\u0930\u0940\u0915 \u0917\u094D\u0930\u0942\u0935\u094D\u0938 \u0926\u093F\u0916\u093E\u0924\u093E \u0939\u0948.", vinylLabel: "\u0930\u093F\u0915\u0949\u0930\u094D\u0921 \u0915\u093E \u0930\u0902\u0917\u0940\u0928 \u0915\u0947\u0902\u0926\u094D\u0930 \u0909\u0938\u0915\u0947 \u091B\u0947\u0926 \u0915\u0947 \u0938\u093E\u0925 \u0926\u093F\u0916\u093E\u0924\u093E \u0939\u0948.", vinylTonearm: "\u090F\u0915 \u091F\u094B\u0928\u0906\u0930\u094D\u092E \u091C\u094B\u0921\u093C\u0924\u093E \u0939\u0948 \u091C\u094B \u0938\u0902\u0917\u0940\u0924 \u091A\u0932\u0928\u0947 \u092A\u0930 \u0930\u093F\u0915\u0949\u0930\u094D\u0921 \u092A\u0930 \u091F\u093F\u0915\u0924\u093E \u0939\u0948 \u0914\u0930 \u0930\u0941\u0915\u0928\u0947 \u092A\u0930 \u0935\u093E\u092A\u0938 \u0939\u091F \u091C\u093E\u0924\u093E \u0939\u0948.", playbarBlur: "\u0924\u0948\u0930\u0924\u0947 \u092A\u094D\u0932\u0947\u092F\u0930 \u0915\u0947 \u092A\u0940\u091B\u0947 \u0915\u0940 \u0938\u093E\u092E\u0917\u094D\u0930\u0940 \u0915\u093F\u0924\u0928\u0940 \u0927\u0941\u0902\u0927\u0932\u0940 \u0939\u094B.", coverFlip: "\u0917\u093E\u0928\u093E \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u092A\u094D\u0932\u0947\u092C\u093E\u0930 \u0915\u0935\u0930 \u0915\u094B \u0915\u093E\u0930\u094D\u0921 \u0915\u0940 \u0924\u0930\u0939 \u092A\u0932\u091F\u0924\u093E \u0939\u0948, \u0939\u0932\u094D\u0915\u0947 \u0909\u091B\u093E\u0932 \u0915\u0947 \u0938\u093E\u0925." }
+    },
+    sv: {
+      vinyl: { grooves: "Sp\xE5r:", label: "Skivans mitt:", tonearm: "Tonarm:" },
+      playbarBlur: "Spelf\xE4ltets osk\xE4rpa (px):",
+      coverFlip: "V\xE4nd omslaget vid l\xE5tbyte:",
+      tooltips: { vinylGrooves: "Visar de fina sp\xE5ren i skivan.", vinylLabel: "Visar skivans f\xE4rgade mitt med h\xE5let.", vinylTonearm: "L\xE4gger till en tonarm som s\xE4nks ned p\xE5 skivan n\xE4r musiken spelas och sv\xE4nger tillbaka vid paus.", playbarBlur: "Hur mycket inneh\xE5llet bakom den sv\xE4vande spelaren suddas ut.", coverFlip: "V\xE4nder spelf\xE4ltets omslag som ett kort vid l\xE5tbyte, med en l\xE4tt studs." }
+    },
+    ja: {
+      vinyl: { grooves: "\u6E9D:", label: "\u30EC\u30B3\u30FC\u30C9\u306E\u4E2D\u5FC3:", tonearm: "\u30C8\u30FC\u30F3\u30A2\u30FC\u30E0:" },
+      playbarBlur: "\u30D7\u30EC\u30FC\u30E4\u30FC\u30D0\u30FC\u306E\u307C\u304B\u3057 (px):",
+      coverFlip: "\u66F2\u306E\u5207\u308A\u66FF\u3048\u6642\u306B\u30AB\u30D0\u30FC\u3092\u56DE\u8EE2:",
+      tooltips: { vinylGrooves: "\u30EC\u30B3\u30FC\u30C9\u306E\u7D30\u304B\u306A\u6E9D\u3092\u8868\u793A\u3057\u307E\u3059\u3002", vinylLabel: "\u30EC\u30B3\u30FC\u30C9\u4E2D\u592E\u306E\u8272\u4ED8\u304D\u90E8\u5206\u3068\u7A74\u3092\u8868\u793A\u3057\u307E\u3059\u3002", vinylTonearm: "\u518D\u751F\u4E2D\u306F\u30EC\u30B3\u30FC\u30C9\u306B\u4E0B\u308A\u3001\u4E00\u6642\u505C\u6B62\u3067\u623B\u308B\u30C8\u30FC\u30F3\u30A2\u30FC\u30E0\u3092\u8FFD\u52A0\u3057\u307E\u3059\u3002", playbarBlur: "\u30D5\u30ED\u30FC\u30C6\u30A3\u30F3\u30B0\u30D7\u30EC\u30FC\u30E4\u30FC\u306E\u80CC\u5F8C\u3092\u3069\u308C\u3060\u3051\u307C\u304B\u3059\u304B\u3002", coverFlip: "\u66F2\u304C\u5909\u308F\u308B\u3068\u30D7\u30EC\u30FC\u30E4\u30FC\u30D0\u30FC\u306E\u30AB\u30D0\u30FC\u3092\u30AB\u30FC\u30C9\u306E\u3088\u3046\u306B\u88CF\u8FD4\u3057\u3001\u8EFD\u304F\u5F3E\u307E\u305B\u307E\u3059\u3002" }
+    },
+    zh: {
+      vinyl: { grooves: "\u7EB9\u8DEF:", label: "\u5531\u7247\u4E2D\u5FC3:", tonearm: "\u5531\u81C2:" },
+      playbarBlur: "\u64AD\u653E\u680F\u6A21\u7CCA (px):",
+      coverFlip: "\u5207\u6B4C\u65F6\u7FFB\u8F6C\u5C01\u9762:",
+      tooltips: { vinylGrooves: "\u663E\u793A\u5531\u7247\u4E0A\u7684\u7EC6\u5BC6\u7EB9\u8DEF\u3002", vinylLabel: "\u663E\u793A\u5531\u7247\u4E2D\u592E\u7684\u5F69\u8272\u90E8\u5206\u53CA\u4E2D\u5FC3\u5B54\u3002", vinylTonearm: "\u6DFB\u52A0\u4E00\u4E2A\u5531\u81C2\uFF0C\u64AD\u653E\u65F6\u843D\u5230\u5531\u7247\u4E0A\uFF0C\u6682\u505C\u65F6\u79FB\u5F00\u3002", playbarBlur: "\u60AC\u6D6E\u64AD\u653E\u5668\u540E\u65B9\u5185\u5BB9\u7684\u6A21\u7CCA\u7A0B\u5EA6\u3002", coverFlip: "\u5207\u6B4C\u65F6\u50CF\u7FFB\u5361\u7247\u4E00\u6837\u7FFB\u8F6C\u64AD\u653E\u680F\u5C01\u9762\uFF0C\u5E76\u5E26\u6709\u8F7B\u5FAE\u56DE\u5F39\u3002" }
+    },
+    ko: {
+      vinyl: { grooves: "\uADF8\uB8E8\uBE0C:", label: "\uB808\uCF54\uB4DC \uC911\uC559:", tonearm: "\uD1A4\uC554:" },
+      playbarBlur: "\uD50C\uB808\uC774\uC5B4 \uBC14 \uD750\uB9BC (px):",
+      coverFlip: "\uACE1 \uBCC0\uACBD \uC2DC \uCEE4\uBC84 \uB4A4\uC9D1\uAE30:",
+      tooltips: { vinylGrooves: "\uB808\uCF54\uB4DC\uC758 \uAC00\uB294 \uD648\uC744 \uD45C\uC2DC\uD569\uB2C8\uB2E4.", vinylLabel: "\uB808\uCF54\uB4DC \uC911\uC559\uC758 \uC0C9\uC0C1 \uBD80\uBD84\uACFC \uAD6C\uBA4D\uC744 \uD45C\uC2DC\uD569\uB2C8\uB2E4.", vinylTonearm: "\uC7AC\uC0DD \uC911\uC5D0\uB294 \uB808\uCF54\uB4DC \uC704\uC5D0 \uB0B4\uB824\uC549\uACE0 \uC77C\uC2DC\uC815\uC9C0\uD558\uBA74 \uB3CC\uC544\uAC00\uB294 \uD1A4\uC554\uC744 \uCD94\uAC00\uD569\uB2C8\uB2E4.", playbarBlur: "\uD50C\uB85C\uD305 \uD50C\uB808\uC774\uC5B4 \uB4A4 \uCF58\uD150\uCE20\uB97C \uC5BC\uB9C8\uB098 \uD750\uB9AC\uAC8C \uD560\uC9C0 \uC815\uD569\uB2C8\uB2E4.", coverFlip: "\uACE1\uC774 \uBC14\uB00C\uBA74 \uD50C\uB808\uC774\uC5B4 \uBC14 \uCEE4\uBC84\uB97C \uCE74\uB4DC\uCC98\uB7FC \uB4A4\uC9D1\uACE0 \uC0B4\uC9DD \uD295\uAE41\uB2C8\uB2E4." }
+    }
+  };
+  for (const code of Object.keys(PLAYER_EXTRA_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], PLAYER_EXTRA_STRINGS[code]);
+  }
+  var NPV_COVER_ANIM_STRINGS = {
+    de: { npvCoverAnim: "Cover-Animation in der Seitenleiste:", npvCoverAnimOptions: { swipe: "Wischen", flip: "Drehen" }, tooltips: { npvCoverAnim: "Wie das Cover in der rechten Seitenleiste beim Songwechsel wechselt: seitlich wischen, wie eine Karte drehen oder ohne Animation." } },
+    ru: { npvCoverAnim: "\u0410\u043D\u0438\u043C\u0430\u0446\u0438\u044F \u043E\u0431\u043B\u043E\u0436\u043A\u0438 \u043D\u0430 \u0431\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438:", npvCoverAnimOptions: { swipe: "\u0421\u0434\u0432\u0438\u0433", flip: "\u041F\u0435\u0440\u0435\u0432\u043E\u0440\u043E\u0442" }, tooltips: { npvCoverAnim: "\u041A\u0430\u043A \u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u043E\u0431\u043B\u043E\u0436\u043A\u0430 \u043D\u0430 \u043F\u0440\u0430\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438 \u043F\u0440\u0438 \u0441\u043C\u0435\u043D\u0435 \u0442\u0440\u0435\u043A\u0430: \u0441\u0434\u0432\u0438\u0433\u0430\u0435\u0442\u0441\u044F \u0432\u0431\u043E\u043A, \u043F\u0435\u0440\u0435\u0432\u043E\u0440\u0430\u0447\u0438\u0432\u0430\u0435\u0442\u0441\u044F \u043A\u0430\u043A \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u0438\u043B\u0438 \u0431\u0435\u0437 \u0430\u043D\u0438\u043C\u0430\u0446\u0438\u0438." } },
+    es: { npvCoverAnim: "Animaci\xF3n de la portada lateral:", npvCoverAnimOptions: { swipe: "Deslizar", flip: "Girar" }, tooltips: { npvCoverAnim: "C\xF3mo cambia la portada de la barra lateral derecha al cambiar de canci\xF3n: desliz\xE1ndose, girando como una carta o sin animaci\xF3n." } },
+    pt: { npvCoverAnim: "Anima\xE7\xE3o da capa na barra lateral:", npvCoverAnimOptions: { swipe: "Deslizar", flip: "Girar" }, tooltips: { npvCoverAnim: "Como a capa na barra lateral direita muda ao trocar de m\xFAsica: deslizando, girando como uma carta ou sem anima\xE7\xE3o." } },
+    tr: { npvCoverAnim: "Kenar \xE7ubu\u011Fu kapak animasyonu:", npvCoverAnimOptions: { swipe: "Kayd\u0131r", flip: "\xC7evir" }, tooltips: { npvCoverAnim: "\u015Eark\u0131 de\u011Fi\u015Fti\u011Finde sa\u011F kenar \xE7ubu\u011Fundaki kapa\u011F\u0131n nas\u0131l de\u011Fi\u015Fece\u011Fi: kayarak, kart gibi d\xF6nerek ya da animasyonsuz." } },
+    hi: { npvCoverAnim: "\u0938\u093E\u0907\u0921\u092C\u093E\u0930 \u0915\u0935\u0930 \u090F\u0928\u093F\u092E\u0947\u0936\u0928:", npvCoverAnimOptions: { swipe: "\u0938\u094D\u0935\u093E\u0907\u092A", flip: "\u092B\u093C\u094D\u0932\u093F\u092A" }, tooltips: { npvCoverAnim: "\u0917\u093E\u0928\u093E \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u0926\u093E\u090F\u0901 \u0938\u093E\u0907\u0921\u092C\u093E\u0930 \u0915\u093E \u0915\u0935\u0930 \u0915\u0948\u0938\u0947 \u092C\u0926\u0932\u0947: \u0938\u094D\u0932\u093E\u0907\u0921 \u0939\u094B\u0915\u0930, \u0915\u093E\u0930\u094D\u0921 \u0915\u0940 \u0924\u0930\u0939 \u092A\u0932\u091F\u0915\u0930 \u092F\u093E \u092C\u093F\u0928\u093E \u090F\u0928\u093F\u092E\u0947\u0936\u0928 \u0915\u0947." } },
+    sv: { npvCoverAnim: "Omslagsanimering i sidopanelen:", npvCoverAnimOptions: { swipe: "Svep", flip: "V\xE4nd" }, tooltips: { npvCoverAnim: "Hur omslaget i h\xF6gra sidopanelen byts vid l\xE5tbyte: glider \xE5t sidan, v\xE4nds som ett kort eller utan animering." } },
+    ja: { npvCoverAnim: "\u30B5\u30A4\u30C9\u30D0\u30FC\u306E\u30AB\u30D0\u30FC\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3:", npvCoverAnimOptions: { swipe: "\u30B9\u30EF\u30A4\u30D7", flip: "\u30D5\u30EA\u30C3\u30D7" }, tooltips: { npvCoverAnim: "\u66F2\u304C\u5909\u308F\u3063\u305F\u3068\u304D\u306E\u53F3\u30B5\u30A4\u30C9\u30D0\u30FC\u306E\u30AB\u30D0\u30FC\u306E\u5207\u308A\u66FF\u3048\u65B9\uFF1A\u30B9\u30E9\u30A4\u30C9\u3001\u30AB\u30FC\u30C9\u306E\u3088\u3046\u306B\u88CF\u8FD4\u3059\u3001\u307E\u305F\u306F\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u306A\u3057\u3002" } },
+    zh: { npvCoverAnim: "\u4FA7\u680F\u5C01\u9762\u52A8\u753B:", npvCoverAnimOptions: { swipe: "\u6ED1\u52A8", flip: "\u7FFB\u8F6C" }, tooltips: { npvCoverAnim: "\u5207\u6B4C\u65F6\u53F3\u4FA7\u680F\u5C01\u9762\u7684\u5207\u6362\u65B9\u5F0F\uFF1A\u6ED1\u52A8\u3001\u50CF\u5361\u7247\u4E00\u6837\u7FFB\u8F6C\uFF0C\u6216\u4E0D\u4F7F\u7528\u52A8\u753B\u3002" } },
+    ko: { npvCoverAnim: "\uC0AC\uC774\uB4DC\uBC14 \uCEE4\uBC84 \uC560\uB2C8\uBA54\uC774\uC158:", npvCoverAnimOptions: { swipe: "\uC2A4\uC640\uC774\uD504", flip: "\uB4A4\uC9D1\uAE30" }, tooltips: { npvCoverAnim: "\uACE1\uC774 \uBC14\uB014 \uB54C \uC624\uB978\uCABD \uC0AC\uC774\uB4DC\uBC14 \uCEE4\uBC84\uAC00 \uBC14\uB00C\uB294 \uBC29\uC2DD: \uC606\uC73C\uB85C \uBC00\uAE30, \uCE74\uB4DC\uCC98\uB7FC \uB4A4\uC9D1\uAE30 \uB610\uB294 \uC560\uB2C8\uBA54\uC774\uC158 \uC5C6\uC74C." } }
+  };
+  for (const code of Object.keys(NPV_COVER_ANIM_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], NPV_COVER_ANIM_STRINGS[code]);
+  }
+  var NSC_BLUR_STRINGS = {
+    de: { nextSongCard: { blur: "Unsch\xE4rfe (px):" } },
+    ru: { nextSongCard: { blur: "\u0420\u0430\u0437\u043C\u044B\u0442\u0438\u0435 (px):" } },
+    es: { nextSongCard: { blur: "Desenfoque (px):" } },
+    pt: { nextSongCard: { blur: "Desfoque (px):" } },
+    tr: { nextSongCard: { blur: "Bulan\u0131kl\u0131k (px):" } },
+    hi: { nextSongCard: { blur: "\u092C\u094D\u0932\u0930 (px):" } },
+    sv: { nextSongCard: { blur: "Osk\xE4rpa (px):" } },
+    ja: { nextSongCard: { blur: "\u307C\u304B\u3057 (px):" } },
+    zh: { nextSongCard: { blur: "\u6A21\u7CCA (px):" } },
+    ko: { nextSongCard: { blur: "\uD750\uB9BC (px):" } }
+  };
+  for (const code of Object.keys(NSC_BLUR_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], NSC_BLUR_STRINGS[code]);
+  }
+  var NSC_COVER_FLIP_STRINGS = {
+    de: { nextSongCard: { coverFlip: "Cover beim Songwechsel drehen:" } },
+    ru: { nextSongCard: { coverFlip: "\u041F\u0435\u0440\u0435\u0432\u043E\u0440\u043E\u0442 \u043E\u0431\u043B\u043E\u0436\u043A\u0438 \u043F\u0440\u0438 \u0441\u043C\u0435\u043D\u0435 \u0442\u0440\u0435\u043A\u0430:" } },
+    es: { nextSongCard: { coverFlip: "Girar la portada al cambiar de canci\xF3n:" } },
+    pt: { nextSongCard: { coverFlip: "Girar a capa ao trocar de m\xFAsica:" } },
+    tr: { nextSongCard: { coverFlip: "\u015Eark\u0131 de\u011Fi\u015Fince kapa\u011F\u0131 \xE7evir:" } },
+    hi: { nextSongCard: { coverFlip: "\u0917\u093E\u0928\u093E \u092C\u0926\u0932\u0928\u0947 \u092A\u0930 \u0915\u0935\u0930 \u092A\u0932\u091F\u0947\u0902:" } },
+    sv: { nextSongCard: { coverFlip: "V\xE4nd omslaget vid l\xE5tbyte:" } },
+    ja: { nextSongCard: { coverFlip: "\u66F2\u306E\u5207\u308A\u66FF\u3048\u6642\u306B\u30AB\u30D0\u30FC\u3092\u56DE\u8EE2:" } },
+    zh: { nextSongCard: { coverFlip: "\u5207\u6B4C\u65F6\u7FFB\u8F6C\u5C01\u9762:" } },
+    ko: { nextSongCard: { coverFlip: "\uACE1 \uBCC0\uACBD \uC2DC \uCEE4\uBC84 \uB4A4\uC9D1\uAE30:" } }
+  };
+  for (const code of Object.keys(NSC_COVER_FLIP_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], NSC_COVER_FLIP_STRINGS[code]);
+  }
+  var PLAYBAR_EQ_STRINGS = {
+    de: { playbarEq: "Playbar-Equalizer:", subSections: { visualizer: "Visualizer" }, tooltips: { playbarEq: "Equalizer-Balken oben auf der Playbar, die sich mit dem Song bewegen." } },
+    ru: { playbarEq: "\u042D\u043A\u0432\u0430\u043B\u0430\u0439\u0437\u0435\u0440 \u043F\u043B\u0435\u0435\u0440\u0430:", subSections: { visualizer: "\u0412\u0438\u0437\u0443\u0430\u043B\u0438\u0437\u0430\u0442\u043E\u0440" }, tooltips: { playbarEq: "\u041F\u043E\u043B\u043E\u0441\u043A\u0438 \u044D\u043A\u0432\u0430\u043B\u0430\u0439\u0437\u0435\u0440\u0430 \u043D\u0430\u0434 \u043F\u0430\u043D\u0435\u043B\u044C\u044E \u043F\u043B\u0435\u0435\u0440\u0430, \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0435\u0441\u044F \u0432 \u0442\u0430\u043A\u0442 \u043F\u0435\u0441\u043D\u0435." } },
+    es: { playbarEq: "Ecualizador de la barra:", subSections: { visualizer: "Visualizador" }, tooltips: { playbarEq: "Barras de ecualizador sobre la barra de reproducci\xF3n que se mueven con la canci\xF3n." } },
+    pt: { playbarEq: "Equalizador da barra:", subSections: { visualizer: "Visualizador" }, tooltips: { playbarEq: "Barras de equalizador sobre a barra de reprodu\xE7\xE3o que se movem com a m\xFAsica." } },
+    tr: { playbarEq: "Oynat\u0131c\u0131 ekolayz\u0131r\u0131:", subSections: { visualizer: "G\xF6rselle\u015Ftirici" }, tooltips: { playbarEq: "Oynat\u0131c\u0131 \xE7ubu\u011Funun \xFCst\xFCnde \u015Fark\u0131yla hareket eden ekolayz\u0131r \xE7ubuklar\u0131." } },
+    hi: { playbarEq: "\u092A\u094D\u0932\u0947\u092C\u093E\u0930 \u0907\u0915\u094D\u0935\u0932\u093E\u0907\u091C\u093C\u0930:", subSections: { visualizer: "\u0935\u093F\u091C\u093C\u0941\u0905\u0932\u093E\u0907\u091C\u093C\u0930" }, tooltips: { playbarEq: "\u092A\u094D\u0932\u0947\u092C\u093E\u0930 \u0915\u0947 \u090A\u092A\u0930 \u0907\u0915\u094D\u0935\u0932\u093E\u0907\u091C\u093C\u0930 \u092C\u093E\u0930 \u091C\u094B \u0917\u093E\u0928\u0947 \u0915\u0947 \u0938\u093E\u0925 \u091A\u0932\u0924\u0947 \u0939\u0948\u0902\u0964" } },
+    sv: { playbarEq: "Spelf\xE4ltsequalizer:", subSections: { visualizer: "Visualiserare" }, tooltips: { playbarEq: "Equalizerstaplar ovanp\xE5 spelf\xE4ltet som r\xF6r sig med l\xE5ten." } },
+    ja: { playbarEq: "\u30D7\u30EC\u30A4\u30D0\u30FC\u30A4\u30B3\u30E9\u30A4\u30B6\u30FC:", subSections: { visualizer: "\u30D3\u30B8\u30E5\u30A2\u30E9\u30A4\u30B6\u30FC" }, tooltips: { playbarEq: "\u66F2\u306B\u5408\u308F\u305B\u3066\u52D5\u304F\u30A4\u30B3\u30E9\u30A4\u30B6\u30FC\u30D0\u30FC\u3092\u30D7\u30EC\u30A4\u30D0\u30FC\u306E\u4E0A\u306B\u8868\u793A\u3057\u307E\u3059\u3002" } },
+    zh: { playbarEq: "\u64AD\u653E\u680F\u5747\u8861\u5668:", subSections: { visualizer: "\u53EF\u89C6\u5316" }, tooltips: { playbarEq: "\u64AD\u653E\u680F\u4E0A\u65B9\u968F\u6B4C\u66F2\u5F8B\u52A8\u7684\u5747\u8861\u5668\u6761\u3002" } },
+    ko: { playbarEq: "\uD50C\uB808\uC774\uBC14 \uC774\uD004\uB77C\uC774\uC800:", subSections: { visualizer: "\uBE44\uC8FC\uC5BC\uB77C\uC774\uC800" }, tooltips: { playbarEq: "\uB178\uB798\uC5D0 \uB9DE\uCDB0 \uC6C0\uC9C1\uC774\uB294 \uC774\uD004\uB77C\uC774\uC800 \uB9C9\uB300\uB97C \uD50C\uB808\uC774\uBC14 \uC704\uC5D0 \uD45C\uC2DC\uD569\uB2C8\uB2E4." } }
+  };
+  for (const code of Object.keys(PLAYBAR_EQ_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], PLAYBAR_EQ_STRINGS[code]);
+  }
+  var LYRICS_CARD_STRINGS = {
+    de: { lyricsCard: "Lyrics-Karte anzeigen:", lyricsCardHeight: "H\xF6he der Lyrics-Karte:", lyricsCardHeightOptions: { default: "Standard", custom: "Eigene", fit: "An Seitenleiste anpassen" }, lyricsCardCustomHeight: "Eigene Kartenh\xF6he (px):", subSections: { lyricsCard: "Lyrics-Karte" }, tooltips: { lyricsCard: "Blendet die Lyrics-Karte in der rechten Seitenleiste ein oder aus.", lyricsCardHeight: "Standard beh\xE4lt Spotifys H\xF6he. An Seitenleiste anpassen macht die Karte so hoch, dass sie genau am unteren Rand der rechten Seitenleiste endet, auch beim \xC4ndern der Gr\xF6\xDFe." } },
+    ru: { lyricsCard: "\u041F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443 \u0442\u0435\u043A\u0441\u0442\u0430:", lyricsCardHeight: "\u0412\u044B\u0441\u043E\u0442\u0430 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438 \u0442\u0435\u043A\u0441\u0442\u0430:", lyricsCardHeightOptions: { default: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E", custom: "\u0421\u0432\u043E\u044F", fit: "\u041F\u043E \u0431\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438" }, lyricsCardCustomHeight: "\u0421\u0432\u043E\u044F \u0432\u044B\u0441\u043E\u0442\u0430 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0438 (px):", subSections: { lyricsCard: "\u041A\u0430\u0440\u0442\u043E\u0447\u043A\u0430 \u0442\u0435\u043A\u0441\u0442\u0430" }, tooltips: { lyricsCard: "\u041F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u0438\u043B\u0438 \u0441\u043A\u0440\u044B\u0432\u0430\u0435\u0442 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443 \u0442\u0435\u043A\u0441\u0442\u0430 \u0432 \u043F\u0440\u0430\u0432\u043E\u0439 \u0431\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438.", lyricsCardHeight: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E \u2014 \u0432\u044B\u0441\u043E\u0442\u0430 Spotify. \xAB\u041F\u043E \u0431\u043E\u043A\u043E\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438\xBB \u043F\u043E\u0434\u0433\u043E\u043D\u044F\u0435\u0442 \u043A\u0430\u0440\u0442\u043E\u0447\u043A\u0443 \u0442\u0430\u043A, \u0447\u0442\u043E\u0431\u044B \u043E\u043D\u0430 \u0437\u0430\u043A\u0430\u043D\u0447\u0438\u0432\u0430\u043B\u0430\u0441\u044C \u0442\u043E\u0447\u043D\u043E \u0443 \u043D\u0438\u0436\u043D\u0435\u0433\u043E \u043A\u0440\u0430\u044F \u043F\u0440\u0430\u0432\u043E\u0439 \u043F\u0430\u043D\u0435\u043B\u0438, \u0434\u0430\u0436\u0435 \u043F\u0440\u0438 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0438 \u0435\u0451 \u0440\u0430\u0437\u043C\u0435\u0440\u0430." } },
+    es: { lyricsCard: "Mostrar tarjeta de letras:", lyricsCardHeight: "Altura de la tarjeta de letras:", lyricsCardHeightOptions: { default: "Predeterminada", custom: "Personalizada", fit: "Ajustar a la barra lateral" }, lyricsCardCustomHeight: "Altura personalizada (px):", subSections: { lyricsCard: "Tarjeta de letras" }, tooltips: { lyricsCard: "Muestra u oculta la tarjeta de letras en la barra lateral derecha.", lyricsCardHeight: "Predeterminada mantiene la altura de Spotify. Ajustar a la barra lateral hace que la tarjeta termine justo en el borde inferior de la barra derecha, tambi\xE9n al cambiar su tama\xF1o." } },
+    pt: { lyricsCard: "Mostrar cart\xE3o de letras:", lyricsCardHeight: "Altura do cart\xE3o de letras:", lyricsCardHeightOptions: { default: "Padr\xE3o", custom: "Personalizada", fit: "Ajustar \xE0 barra lateral" }, lyricsCardCustomHeight: "Altura personalizada (px):", subSections: { lyricsCard: "Cart\xE3o de letras" }, tooltips: { lyricsCard: "Mostra ou oculta o cart\xE3o de letras na barra lateral direita.", lyricsCardHeight: "Padr\xE3o mant\xE9m a altura do Spotify. Ajustar \xE0 barra lateral faz o cart\xE3o terminar exatamente na borda inferior da barra direita, tamb\xE9m ao redimension\xE1-la." } },
+    tr: { lyricsCard: "\u015Eark\u0131 s\xF6z\xFC kart\u0131n\u0131 g\xF6ster:", lyricsCardHeight: "\u015Eark\u0131 s\xF6z\xFC kart\u0131 y\xFCksekli\u011Fi:", lyricsCardHeightOptions: { default: "Varsay\u0131lan", custom: "\xD6zel", fit: "Kenar \xE7ubu\u011Funa s\u0131\u011Fd\u0131r" }, lyricsCardCustomHeight: "\xD6zel kart y\xFCksekli\u011Fi (px):", subSections: { lyricsCard: "\u015Eark\u0131 s\xF6z\xFC kart\u0131" }, tooltips: { lyricsCard: "Sa\u011F kenar \xE7ubu\u011Fundaki \u015Fark\u0131 s\xF6z\xFC kart\u0131n\u0131 g\xF6sterir veya gizler.", lyricsCardHeight: "Varsay\u0131lan, Spotify'\u0131n y\xFCksekli\u011Fini korur. Kenar \xE7ubu\u011Funa s\u0131\u011Fd\u0131r, kart\u0131 sa\u011F kenar \xE7ubu\u011Funun alt kenar\u0131nda tam bitecek \u015Fekilde boyutland\u0131r\u0131r; yeniden boyutland\u0131r\u0131rken de." } },
+    hi: { lyricsCard: "\u0932\u093F\u0930\u093F\u0915\u094D\u0938 \u0915\u093E\u0930\u094D\u0921 \u0926\u093F\u0916\u093E\u090F\u0901:", lyricsCardHeight: "\u0932\u093F\u0930\u093F\u0915\u094D\u0938 \u0915\u093E\u0930\u094D\u0921 \u0915\u0940 \u090A\u0901\u091A\u093E\u0908:", lyricsCardHeightOptions: { default: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F", custom: "\u0915\u0938\u094D\u091F\u092E", fit: "\u0938\u093E\u0907\u0921\u092C\u093E\u0930 \u092E\u0947\u0902 \u092B\u093C\u093F\u091F" }, lyricsCardCustomHeight: "\u0915\u0938\u094D\u091F\u092E \u0915\u093E\u0930\u094D\u0921 \u090A\u0901\u091A\u093E\u0908 (px):", subSections: { lyricsCard: "\u0932\u093F\u0930\u093F\u0915\u094D\u0938 \u0915\u093E\u0930\u094D\u0921" }, tooltips: { lyricsCard: "\u0926\u093E\u090F\u0901 \u0938\u093E\u0907\u0921\u092C\u093E\u0930 \u092E\u0947\u0902 \u0932\u093F\u0930\u093F\u0915\u094D\u0938 \u0915\u093E\u0930\u094D\u0921 \u0926\u093F\u0916\u093E\u0924\u093E \u092F\u093E \u091B\u093F\u092A\u093E\u0924\u093E \u0939\u0948\u0964", lyricsCardHeight: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F Spotify \u0915\u0940 \u090A\u0901\u091A\u093E\u0908 \u0930\u0916\u0924\u093E \u0939\u0948\u0964 \u0938\u093E\u0907\u0921\u092C\u093E\u0930 \u092E\u0947\u0902 \u092B\u093C\u093F\u091F \u0915\u093E\u0930\u094D\u0921 \u0915\u094B \u0910\u0938\u093E \u092C\u0928\u093E\u0924\u093E \u0939\u0948 \u0915\u093F \u0935\u0939 \u0926\u093E\u090F\u0901 \u0938\u093E\u0907\u0921\u092C\u093E\u0930 \u0915\u0947 \u0928\u093F\u091A\u0932\u0947 \u0915\u093F\u0928\u093E\u0930\u0947 \u092A\u0930 \u0920\u0940\u0915 \u0916\u093C\u0924\u094D\u092E \u0939\u094B, \u0930\u0940\u0938\u093E\u0907\u091C\u093C \u0915\u0930\u0924\u0947 \u0938\u092E\u092F \u092D\u0940\u0964" } },
+    sv: { lyricsCard: "Visa l\xE5ttextkort:", lyricsCardHeight: "H\xF6jd p\xE5 l\xE5ttextkortet:", lyricsCardHeightOptions: { default: "Standard", custom: "Anpassad", fit: "Anpassa till sidof\xE4ltet" }, lyricsCardCustomHeight: "Anpassad korth\xF6jd (px):", subSections: { lyricsCard: "L\xE5ttextkort" }, tooltips: { lyricsCard: "Visar eller d\xF6ljer l\xE5ttextkortet i det h\xF6gra sidof\xE4ltet.", lyricsCardHeight: "Standard beh\xE5ller Spotifys h\xF6jd. Anpassa till sidof\xE4ltet g\xF6r kortet s\xE5 h\xF6gt att det slutar exakt vid nederkanten av det h\xF6gra sidof\xE4ltet, \xE4ven n\xE4r du \xE4ndrar storleken." } },
+    ja: { lyricsCard: "\u6B4C\u8A5E\u30AB\u30FC\u30C9\u3092\u8868\u793A:", lyricsCardHeight: "\u6B4C\u8A5E\u30AB\u30FC\u30C9\u306E\u9AD8\u3055:", lyricsCardHeightOptions: { default: "\u30C7\u30D5\u30A9\u30EB\u30C8", custom: "\u30AB\u30B9\u30BF\u30E0", fit: "\u30B5\u30A4\u30C9\u30D0\u30FC\u306B\u5408\u308F\u305B\u308B" }, lyricsCardCustomHeight: "\u30AB\u30B9\u30BF\u30E0\u306E\u9AD8\u3055 (px):", subSections: { lyricsCard: "\u6B4C\u8A5E\u30AB\u30FC\u30C9" }, tooltips: { lyricsCard: "\u53F3\u30B5\u30A4\u30C9\u30D0\u30FC\u306E\u6B4C\u8A5E\u30AB\u30FC\u30C9\u3092\u8868\u793A\u307E\u305F\u306F\u975E\u8868\u793A\u306B\u3057\u307E\u3059\u3002", lyricsCardHeight: "\u30C7\u30D5\u30A9\u30EB\u30C8\u306F Spotify \u306E\u9AD8\u3055\u306E\u307E\u307E\u3067\u3059\u3002\u300C\u30B5\u30A4\u30C9\u30D0\u30FC\u306B\u5408\u308F\u305B\u308B\u300D\u306F\u3001\u30B5\u30A4\u30BA\u5909\u66F4\u4E2D\u3082\u542B\u3081\u3066\u3001\u30AB\u30FC\u30C9\u304C\u53F3\u30B5\u30A4\u30C9\u30D0\u30FC\u306E\u4E0B\u7AEF\u3067\u3074\u3063\u305F\u308A\u7D42\u308F\u308B\u3088\u3046\u306B\u3057\u307E\u3059\u3002" } },
+    zh: { lyricsCard: "\u663E\u793A\u6B4C\u8BCD\u5361\u7247:", lyricsCardHeight: "\u6B4C\u8BCD\u5361\u7247\u9AD8\u5EA6:", lyricsCardHeightOptions: { default: "\u9ED8\u8BA4", custom: "\u81EA\u5B9A\u4E49", fit: "\u9002\u5E94\u4FA7\u8FB9\u680F" }, lyricsCardCustomHeight: "\u81EA\u5B9A\u4E49\u5361\u7247\u9AD8\u5EA6 (px):", subSections: { lyricsCard: "\u6B4C\u8BCD\u5361\u7247" }, tooltips: { lyricsCard: "\u663E\u793A\u6216\u9690\u85CF\u53F3\u4FA7\u8FB9\u680F\u4E2D\u7684\u6B4C\u8BCD\u5361\u7247\u3002", lyricsCardHeight: "\u9ED8\u8BA4\u4FDD\u6301 Spotify \u7684\u9AD8\u5EA6\u3002\u9002\u5E94\u4FA7\u8FB9\u680F\u4F1A\u8BA9\u5361\u7247\u6B63\u597D\u5728\u53F3\u4FA7\u8FB9\u680F\u5E95\u90E8\u7ED3\u675F\uFF0C\u8C03\u6574\u5927\u5C0F\u65F6\u4E5F\u4E00\u6837\u3002" } },
+    ko: { lyricsCard: "\uAC00\uC0AC \uCE74\uB4DC \uD45C\uC2DC:", lyricsCardHeight: "\uAC00\uC0AC \uCE74\uB4DC \uB192\uC774:", lyricsCardHeightOptions: { default: "\uAE30\uBCF8", custom: "\uC0AC\uC6A9\uC790 \uC9C0\uC815", fit: "\uC0AC\uC774\uB4DC\uBC14\uC5D0 \uB9DE\uCD94\uAE30" }, lyricsCardCustomHeight: "\uC0AC\uC6A9\uC790 \uC9C0\uC815 \uCE74\uB4DC \uB192\uC774 (px):", subSections: { lyricsCard: "\uAC00\uC0AC \uCE74\uB4DC" }, tooltips: { lyricsCard: "\uC624\uB978\uCABD \uC0AC\uC774\uB4DC\uBC14\uC758 \uAC00\uC0AC \uCE74\uB4DC\uB97C \uD45C\uC2DC\uD558\uAC70\uB098 \uC228\uAE41\uB2C8\uB2E4.", lyricsCardHeight: "\uAE30\uBCF8\uC740 Spotify\uC758 \uB192\uC774\uB97C \uC720\uC9C0\uD569\uB2C8\uB2E4. \uC0AC\uC774\uB4DC\uBC14\uC5D0 \uB9DE\uCD94\uAE30\uB294 \uD06C\uAE30\uB97C \uC870\uC808\uD560 \uB54C\uB3C4 \uCE74\uB4DC\uAC00 \uC624\uB978\uCABD \uC0AC\uC774\uB4DC\uBC14 \uC544\uB798\uCABD \uAC00\uC7A5\uC790\uB9AC\uC5D0\uC11C \uC815\uD655\uD788 \uB05D\uB098\uB3C4\uB85D \uD569\uB2C8\uB2E4." } }
+  };
+  for (const code of Object.keys(LYRICS_CARD_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], LYRICS_CARD_STRINGS[code]);
+  }
+  var MEDIA_LIBRARY_STRINGS = {
+    de: { mediaLibrary: "Medienbibliothek", addMedia: "Bilder oder Videos hinzuf\xFCgen", mediaEmpty: "Noch keine Bilder oder Videos. F\xFCge welche hinzu, um zu starten." },
+    ru: { mediaLibrary: "\u041C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0430", addMedia: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u044F \u0438\u043B\u0438 \u0432\u0438\u0434\u0435\u043E", mediaEmpty: "\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u0438\u0437\u043E\u0431\u0440\u0430\u0436\u0435\u043D\u0438\u0439 \u0438 \u0432\u0438\u0434\u0435\u043E. \u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435, \u0447\u0442\u043E\u0431\u044B \u043D\u0430\u0447\u0430\u0442\u044C." },
+    es: { mediaLibrary: "Biblioteca multimedia", addMedia: "A\xF1adir im\xE1genes o v\xEDdeos", mediaEmpty: "A\xFAn no hay im\xE1genes ni v\xEDdeos. A\xF1ade algunos para empezar." },
+    pt: { mediaLibrary: "Biblioteca de m\xEDdia", addMedia: "Adicionar imagens ou v\xEDdeos", mediaEmpty: "Ainda sem imagens ou v\xEDdeos. Adicione alguns para come\xE7ar." },
+    tr: { mediaLibrary: "Medya kitapl\u0131\u011F\u0131", addMedia: "G\xF6rsel veya video ekle", mediaEmpty: "Hen\xFCz g\xF6rsel veya video yok. Ba\u015Flamak i\xE7in birka\xE7 tane ekleyin." },
+    hi: { mediaLibrary: "\u092E\u0940\u0921\u093F\u092F\u093E \u0932\u093E\u0907\u092C\u094D\u0930\u0947\u0930\u0940", addMedia: "\u091B\u0935\u093F\u092F\u093E\u0901 \u092F\u093E \u0935\u0940\u0921\u093F\u092F\u094B \u091C\u094B\u0921\u093C\u0947\u0902", mediaEmpty: "\u0905\u092D\u0940 \u0915\u094B\u0908 \u091B\u0935\u093F \u092F\u093E \u0935\u0940\u0921\u093F\u092F\u094B \u0928\u0939\u0940\u0902. \u0936\u0941\u0930\u0942 \u0915\u0930\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F \u0915\u0941\u091B \u091C\u094B\u0921\u093C\u0947\u0902." },
+    sv: { mediaLibrary: "Mediebibliotek", addMedia: "L\xE4gg till bilder eller videor", mediaEmpty: "Inga bilder eller videor \xE4n. L\xE4gg till n\xE5gra f\xF6r att komma ig\xE5ng." },
+    ja: { mediaLibrary: "\u30E1\u30C7\u30A3\u30A2\u30E9\u30A4\u30D6\u30E9\u30EA", addMedia: "\u753B\u50CF\u307E\u305F\u306F\u52D5\u753B\u3092\u8FFD\u52A0", mediaEmpty: "\u753B\u50CF\u3084\u52D5\u753B\u304C\u307E\u3060\u3042\u308A\u307E\u305B\u3093\u3002\u8FFD\u52A0\u3057\u3066\u59CB\u3081\u307E\u3057\u3087\u3046\u3002" },
+    zh: { mediaLibrary: "\u5A92\u4F53\u5E93", addMedia: "\u6DFB\u52A0\u56FE\u7247\u6216\u89C6\u9891", mediaEmpty: "\u8FD8\u6CA1\u6709\u56FE\u7247\u6216\u89C6\u9891\u3002\u6DFB\u52A0\u4E00\u4E9B\u5373\u53EF\u5F00\u59CB\u3002" },
+    ko: { mediaLibrary: "\uBBF8\uB514\uC5B4 \uB77C\uC774\uBE0C\uB7EC\uB9AC", addMedia: "\uC774\uBBF8\uC9C0 \uB610\uB294 \uB3D9\uC601\uC0C1 \uCD94\uAC00", mediaEmpty: "\uC544\uC9C1 \uC774\uBBF8\uC9C0\uB098 \uB3D9\uC601\uC0C1\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uCD94\uAC00\uD574\uC11C \uC2DC\uC791\uD558\uC138\uC694." }
+  };
+  for (const code of Object.keys(MEDIA_LIBRARY_STRINGS)) {
+    liquifyTranslations[code] = deepMerge(liquifyTranslations[code], MEDIA_LIBRARY_STRINGS[code]);
+  }
   var LANGUAGE_KEY = "liquify-language";
   var LANGUAGE_NAMES = {
     en: "English",
@@ -3378,7 +3959,7 @@
     }));
   }
   function getSpotifyLanguage() {
-    const raw = (Spicetify?.Platform?.Session?.locale || Spicetify?.Platform?.Session?.language || navigator.language || "en").toString().toLowerCase();
+    const raw = (host.Locale?.language || navigator.language || "en").toString().toLowerCase();
     const base = raw.split(/[-_]/)[0];
     if (raw.startsWith("zh")) return "zh";
     if (raw.startsWith("pt")) return "pt";
@@ -3407,198 +3988,35 @@
   }
 
   // src/settings/components/Onboarding.tsx
-  var LL_USER = "NMWplays";
-  var LL_REPO = "Liquid-Lyrics";
-  var LL_BRANCHES = ["main", "master"];
   var EXIT_MS = 250;
-  async function fetchJson(url) {
-    try {
-      const res = await fetch(url, { cache: "no-cache" });
-      if (!res.ok) return null;
-      return await res.json();
-    } catch {
-      return null;
-    }
-  }
-  var MP_DB = "spicetify-marketplace";
-  var MP_STORE = "settings";
-  function openMarketplaceDb() {
-    return new Promise((resolve) => {
-      try {
-        let storeCreated = false;
-        const request = indexedDB.open(MP_DB);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains(MP_STORE)) {
-            db.createObjectStore(MP_STORE, { keyPath: "key" });
-            storeCreated = true;
-          }
-        };
-        request.onsuccess = () => resolve({ db: request.result, storeCreated });
-        request.onerror = () => resolve(null);
-        request.onblocked = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  }
-  function idbRead(db, key) {
-    return new Promise((resolve) => {
-      try {
-        const request = db.transaction(MP_STORE, "readonly").objectStore(MP_STORE).get(key);
-        request.onsuccess = () => resolve(request.result?.value ?? null);
-        request.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  }
-  function idbWrite(db, entries) {
-    return new Promise((resolve) => {
-      try {
-        const tx2 = db.transaction(MP_STORE, "readwrite");
-        const store = tx2.objectStore(MP_STORE);
-        for (const [key, value] of entries) store.put({ key, value });
-        tx2.oncomplete = () => resolve(true);
-        tx2.onerror = () => resolve(false);
-        tx2.onabort = () => resolve(false);
-      } catch {
-        resolve(false);
-      }
-    });
-  }
-  function parseKeyList(raw) {
-    try {
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter((k) => typeof k === "string") : [];
-    } catch {
-      return [];
-    }
-  }
-  var MP_LIST_KEY = "marketplace:installed-extensions";
-  var LL_KEY_PREFIX = `marketplace:installed:${LL_USER}/${LL_REPO}/`;
-  function localLiquidLyricsKeys() {
-    const keys = [];
+  function isLiquidLyricsInstalled() {
+    if (window.__liquidLyricsLoaded) return true;
     try {
       for (let i2 = 0; i2 < localStorage.length; i2++) {
-        const key = localStorage.key(i2);
-        if (key && key.startsWith(LL_KEY_PREFIX)) keys.push(key);
+        if (/marketplace:installed:.*liquid-lyrics/i.test(localStorage.key(i2) || "")) return true;
       }
     } catch {
     }
-    return keys;
-  }
-  async function reconcileLiquidLyricsInstall() {
-    const staleKeys = localLiquidLyricsKeys();
-    if (!staleKeys.length) return;
-    const opened = await openMarketplaceDb();
-    if (!opened) return;
-    const { db, storeCreated } = opened;
-    try {
-      if (storeCreated || await idbRead(db, MP_LIST_KEY) === null) return;
-      for (const key of staleKeys) {
-        if (await idbRead(db, key) === null) {
-          try {
-            localStorage.removeItem(key);
-          } catch {
-          }
-        }
-      }
-    } finally {
-      db.close();
-    }
-  }
-  async function fetchRepoMeta() {
-    const repo = await fetchJson(`https://api.github.com/repos/${LL_USER}/${LL_REPO}`);
-    if (!repo) return null;
-    return {
-      stars: Number(repo.stargazers_count) || 0,
-      created: typeof repo.created_at === "string" ? repo.created_at : "",
-      lastUpdated: typeof repo.pushed_at === "string" ? repo.pushed_at : repo.updated_at || ""
-    };
+    return false;
   }
   async function installLiquidLyrics() {
     try {
-      let branch = "";
-      let manifestRaw = null;
-      for (const b2 of LL_BRANCHES) {
-        manifestRaw = await fetchJson(`https://raw.githubusercontent.com/${LL_USER}/${LL_REPO}/${b2}/manifest.json`);
-        if (manifestRaw) {
-          branch = b2;
-          break;
-        }
-      }
-      if (!manifestRaw) return false;
-      const manifest = Array.isArray(manifestRaw) ? manifestRaw.find((m2) => m2 && m2.main) || manifestRaw[0] : manifestRaw;
-      if (!manifest || !manifest.main) return false;
-      const rawBase = `https://raw.githubusercontent.com/${LL_USER}/${LL_REPO}/${branch}`;
-      const isAbsolute = (u2) => /^https?:\/\//i.test(u2);
-      const resolve = (p2) => p2 ? isAbsolute(p2) ? p2 : `${rawBase}/${String(p2).replace(/^\.?\//, "")}` : "";
-      const main = String(manifest.main);
-      const key = `${LL_KEY_PREFIX}${main}`;
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      const meta = await fetchRepoMeta();
-      const entry = {
-        manifest,
-        type: "extension",
-        title: manifest.name || LL_REPO,
-        subtitle: manifest.description || "",
-        authors: manifest.authors || [{ name: LL_USER, url: `https://github.com/${LL_USER}` }],
-        user: LL_USER,
-        repo: LL_REPO,
-        branch,
-        imageURL: resolve(manifest.preview),
-        extensionURL: resolve(main),
-        readmeURL: resolve(manifest.readme || "README.md"),
-        stars: meta?.stars ?? 0,
-        lastUpdated: meta?.lastUpdated || now,
-        created: meta?.created || now
-      };
-      const entryJson = JSON.stringify(entry);
-      const opened = await openMarketplaceDb();
-      const storedList = opened ? await idbRead(opened.db, MP_LIST_KEY) : null;
-      const list = parseKeyList(storedList ?? localStorage.getItem(MP_LIST_KEY));
-      if (!list.includes(key)) list.push(key);
-      const listJson = JSON.stringify(list);
-      let written = false;
-      if (opened) {
-        written = await idbWrite(opened.db, [[key, entryJson], [MP_LIST_KEY, listJson]]);
-        opened.db.close();
-      }
-      if (written) {
-        try {
-          localStorage.removeItem(key);
-        } catch {
-        }
-      } else {
-        try {
-          localStorage.setItem(key, entryJson);
-          localStorage.setItem(MP_LIST_KEY, listJson);
-          written = true;
-        } catch {
-        }
-      }
-      return written;
+      host.Navigation.go("/marketplace");
     } catch {
-      return false;
     }
+    return { ok: false, reload: false };
   }
   function ensureOnboardingStyle() {
     if (document.getElementById("liquify-onboarding-style")) return;
     const style = document.createElement("style");
     style.id = "liquify-onboarding-style";
     style.textContent = `
-    /* Transparent full-screen blocker so the app underneath can't be clicked
-       mid-tour (also stops a stray click from closing the settings panel on the
-       last step). Sits below the spotlight and the cards. */
     .lqObBlocker {
       position: fixed; inset: 0; z-index: 100001;
       background: transparent; pointer-events: all;
       animation: lqObFadeIn 320ms ease-out both;
     }
 
-    /* Spotlight = an accent ring whose huge box-shadow dims everything else,
-       punching a "hole" around the highlighted button. */
     .lqObSpot {
       position: fixed; z-index: 100003;
       border-radius: 20px; pointer-events: none;
@@ -3617,9 +4035,6 @@
     @keyframes lqObFadeIn { from { opacity: 0; } to { opacity: 1; } }
     @keyframes lqObFadeOut { from { opacity: 1; } to { opacity: 0; } }
 
-    /* Centered cards live in a non-interactive flex wrapper, so the card's own
-       transform is pure scale/translate \u2014 no translate(-50%,-50%) for the
-       keyframes to fight (that was the old "slides in from the corner" glitch). */
     .lqObCenter {
       position: fixed; inset: 0; z-index: 100005;
       display: flex; align-items: center; justify-content: center;
@@ -3639,11 +4054,9 @@
       color: white;
       pointer-events: all;
       will-change: transform, opacity;
-      /* Enter: settings-panel bounce curve. */
       animation: lqObCardIn 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
     }
     .lqObCenter .lqObCard { position: relative; }
-    /* Exit: snappy ease-in, matching the settings panel close. */
     .lqObCard.is-out { animation: lqObCardOut ${EXIT_MS}ms cubic-bezier(0.8, 0, 0.2, 1) both; }
     @keyframes lqObCardIn {
       from { opacity: 0; transform: scale(0.86); }
@@ -3780,6 +4193,12 @@
   function Dots(props) {
     return /* @__PURE__ */ React.createElement("div", { className: "lqObDots" }, [0, 1, 2].map((i2) => /* @__PURE__ */ React.createElement("div", { key: i2, className: "lqObDot" + (i2 === props.active ? " active" : "") })));
   }
+  var SIDE_CARD_WIDTH = 320;
+  var SIDE_GAP = 20;
+  function sideOfPanel(panel) {
+    if (!panel || window.innerWidth - panel.right < SIDE_CARD_WIDTH + SIDE_GAP * 2) return void 0;
+    return { inset: "auto", left: panel.right + SIDE_GAP, top: panel.top, height: panel.height, width: SIDE_CARD_WIDTH };
+  }
   function LiquifyOnboarding(props) {
     const t = getTranslation();
     const ob = t.onboarding || {};
@@ -3788,6 +4207,20 @@
     const [gearRect, setGearRect] = React.useState(null);
     const [installState, setInstallState] = React.useState("idle");
     const pendingReloadRef = React.useRef(false);
+    const [panelRect, setPanelRect] = React.useState(null);
+    React.useEffect(() => {
+      if (renderStep !== 2) return;
+      let timer2 = 0;
+      let tries = 0;
+      const measure2 = () => {
+        const panel = document.querySelector(".liquifySettingsPanel");
+        const r = panel?.getBoundingClientRect();
+        if (r && r.width > 0) setPanelRect({ top: r.top, right: r.right, height: r.height });
+        else if (++tries < 10) timer2 = window.setTimeout(measure2, 100);
+      };
+      timer2 = window.setTimeout(measure2, 450);
+      return () => window.clearTimeout(timer2);
+    }, [renderStep]);
     React.useEffect(() => {
       ensureOnboardingStyle();
       const btn = document.getElementById("liquify-settings-gear-btn");
@@ -3813,7 +4246,6 @@
         setRenderStep(next);
       }, EXIT_MS);
     };
-    const goToLyrics = () => transitionTo(1);
     const openSettings = () => {
       if (typeof window.showLiquifySettingsMenu === "function") {
         try {
@@ -3823,12 +4255,13 @@
       }
     };
     const goToSettings = () => transitionTo(2, openSettings);
+    const goToLyrics = () => isLiquidLyricsInstalled() ? goToSettings() : transitionTo(1);
     const handleInstall = async () => {
       if (installState === "installing") return;
       setInstallState("installing");
-      const ok = await installLiquidLyrics();
-      if (ok) {
-        pendingReloadRef.current = true;
+      const result = await installLiquidLyrics();
+      if (result.ok) {
+        pendingReloadRef.current = result.reload;
         setInstallState("done");
         setTimeout(goToSettings, 650);
       } else {
@@ -3867,7 +4300,7 @@
       }, EXIT_MS);
     };
     const cardCls = "lqObCard" + (exiting ? " is-out" : "");
-    return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "lqObBlocker" }), renderStep === 0 && gearRect && /* @__PURE__ */ React.createElement("div", { className: "lqObSpot" + (exiting ? " is-out" : ""), style: spotStyle }), renderStep === 0 && /* @__PURE__ */ React.createElement("div", { className: cardCls, style: { top: cardTop, right: cardRight, width: 280, transformOrigin: "top right" } }, /* @__PURE__ */ React.createElement("div", { className: "lqObArrow" }), /* @__PURE__ */ React.createElement(Dots, { active: 0 }), /* @__PURE__ */ React.createElement("div", { className: "lqObContent" }, /* @__PURE__ */ React.createElement("div", { className: "lqObBrand" }, ob.welcomeTag || "Welcome to", " Liquify V2"), /* @__PURE__ */ React.createElement("div", { className: "lqObTitle" }, /* @__PURE__ */ React.createElement(GearIcon, null), ob.step1Title || "Liquify Settings V3"), /* @__PURE__ */ React.createElement("p", { className: "lqObText" }, ob.step1Text || "This button opens Liquify Settings V3 for Liquify Theme V2. Customize backgrounds, accent colors, the player, animations and much more.")), /* @__PURE__ */ React.createElement("div", { className: "lqObActions" }, /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnPrimary", type: "button", onClick: goToLyrics }, ob.nextBtn || "Next", /* @__PURE__ */ React.createElement(ArrowIcon, null)))), renderStep === 1 && /* @__PURE__ */ React.createElement("div", { className: "lqObCenter" }, /* @__PURE__ */ React.createElement("div", { className: cardCls, style: { width: 320 } }, /* @__PURE__ */ React.createElement(Dots, { active: 1 }), /* @__PURE__ */ React.createElement("div", { className: "lqObContent" }, /* @__PURE__ */ React.createElement("div", { className: "lqObTitle" }, /* @__PURE__ */ React.createElement(LyricsIcon, null), ob.lyricsTitle || "Liquid Lyrics"), /* @__PURE__ */ React.createElement("p", { className: "lqObText" }, ob.lyricsText || "Liquid Lyrics is the official lyrics extension for Liquify Theme V2 - it makes the theme feel complete, and it's the only lyrics extension officially supported by the theme. Install it from the Marketplace?"), installState === "done" && /* @__PURE__ */ React.createElement("p", { className: "lqObNote isInfo" }, ob.lyricsReloadNote || "Liquify will reload once you finish to load Liquid Lyrics."), installState === "failed" && /* @__PURE__ */ React.createElement("p", { className: "lqObNote isError" }, ob.lyricsFailed || "Couldn't auto-install \u2014 you can grab Liquid Lyrics from the Marketplace.")), /* @__PURE__ */ React.createElement("div", { className: "lqObActions isSplit" }, /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnGhost", type: "button", onClick: goToSettings, disabled: installState === "installing" }, ob.lyricsSkipBtn || "Maybe later"), /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnPrimary", type: "button", onClick: handleInstall, disabled: installState === "installing" || installState === "done" }, installState === "installing" ? ob.lyricsInstalling || "Installing\u2026" : installState === "done" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(CheckIcon, null), ob.lyricsInstalled || "Installed") : installState === "failed" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(DownloadIcon, null), ob.lyricsRetryBtn || "Retry") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(DownloadIcon, null), ob.lyricsInstallBtn || "Install"))))), renderStep === 2 && /* @__PURE__ */ React.createElement("div", { className: "lqObCenter" }, /* @__PURE__ */ React.createElement("div", { className: cardCls, style: { width: 320 } }, /* @__PURE__ */ React.createElement(Dots, { active: 2 }), /* @__PURE__ */ React.createElement("div", { className: "lqObContent" }, /* @__PURE__ */ React.createElement("div", { className: "lqObTitle" }, ob.step2Title || "Explore your Settings"), /* @__PURE__ */ React.createElement("p", { className: "lqObText" }, ob.step2Text || "All Liquify Settings V3 options live here, and changes are saved instantly. Close the panel anytime with the close button or by clicking outside.")), /* @__PURE__ */ React.createElement("div", { className: "lqObActions" }, /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnPrimary", type: "button", onClick: finish }, /* @__PURE__ */ React.createElement(CheckIcon, null), ob.gotItBtn || "Got it")))));
+    return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "lqObBlocker" }), renderStep === 0 && gearRect && /* @__PURE__ */ React.createElement("div", { className: "lqObSpot" + (exiting ? " is-out" : ""), style: spotStyle }), renderStep === 0 && /* @__PURE__ */ React.createElement("div", { className: cardCls, style: { top: cardTop, right: cardRight, width: 280, transformOrigin: "top right" } }, /* @__PURE__ */ React.createElement("div", { className: "lqObArrow" }), /* @__PURE__ */ React.createElement(Dots, { active: 0 }), /* @__PURE__ */ React.createElement("div", { className: "lqObContent" }, /* @__PURE__ */ React.createElement("div", { className: "lqObBrand" }, ob.welcomeTag || "Welcome to", " Liquify V2"), /* @__PURE__ */ React.createElement("div", { className: "lqObTitle" }, /* @__PURE__ */ React.createElement(GearIcon, null), ob.step1Title || "Liquify Settings V3"), /* @__PURE__ */ React.createElement("p", { className: "lqObText" }, ob.step1Text || "This button opens Liquify Settings V3 for Liquify Theme V2. Customize backgrounds, accent colors, the player, animations and much more.")), /* @__PURE__ */ React.createElement("div", { className: "lqObActions" }, /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnPrimary", type: "button", onClick: goToLyrics }, ob.nextBtn || "Next", /* @__PURE__ */ React.createElement(ArrowIcon, null)))), renderStep === 1 && /* @__PURE__ */ React.createElement("div", { className: "lqObCenter" }, /* @__PURE__ */ React.createElement("div", { className: cardCls, style: { width: 320 } }, /* @__PURE__ */ React.createElement(Dots, { active: 1 }), /* @__PURE__ */ React.createElement("div", { className: "lqObContent" }, /* @__PURE__ */ React.createElement("div", { className: "lqObTitle" }, /* @__PURE__ */ React.createElement(LyricsIcon, null), ob.lyricsTitle || "Liquid Lyrics"), /* @__PURE__ */ React.createElement("p", { className: "lqObText" }, ob.lyricsText || "Liquid Lyrics is the official lyrics extension for Liquify Theme V2 - it makes the theme feel complete, and it's the only lyrics extension officially supported by the theme. Install it from the Marketplace?"), installState === "done" && /* @__PURE__ */ React.createElement("p", { className: "lqObNote isInfo" }, ob.lyricsReloadNote || "Liquify will reload once you finish to load Liquid Lyrics."), installState === "failed" && /* @__PURE__ */ React.createElement("p", { className: "lqObNote isError" }, ob.lyricsFailed || "Couldn't auto-install \u2014 you can grab Liquid Lyrics from the Marketplace.")), /* @__PURE__ */ React.createElement("div", { className: "lqObActions isSplit" }, /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnGhost", type: "button", onClick: goToSettings, disabled: installState === "installing" }, ob.lyricsSkipBtn || "Maybe later"), /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnPrimary", type: "button", onClick: handleInstall, disabled: installState === "installing" || installState === "done" }, installState === "installing" ? ob.lyricsInstalling || "Installing\u2026" : installState === "done" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(CheckIcon, null), ob.lyricsInstalled || "Installed") : installState === "failed" ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(DownloadIcon, null), ob.lyricsRetryBtn || "Retry") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(DownloadIcon, null), ob.lyricsInstallBtn || "Install"))))), renderStep === 2 && /* @__PURE__ */ React.createElement("div", { className: "lqObCenter", style: sideOfPanel(panelRect) }, /* @__PURE__ */ React.createElement("div", { className: cardCls, style: { width: 320 } }, /* @__PURE__ */ React.createElement(Dots, { active: 2 }), /* @__PURE__ */ React.createElement("div", { className: "lqObContent" }, /* @__PURE__ */ React.createElement("div", { className: "lqObTitle" }, ob.step2Title || "Explore your Settings"), /* @__PURE__ */ React.createElement("p", { className: "lqObText" }, ob.step2Text || "All Liquify Settings V3 options live here, and changes are saved instantly. Close the panel anytime with the close button or by clicking outside.")), /* @__PURE__ */ React.createElement("div", { className: "lqObActions" }, /* @__PURE__ */ React.createElement("button", { className: "lqObBtn lqObBtnPrimary", type: "button", onClick: finish }, /* @__PURE__ */ React.createElement(CheckIcon, null), ob.gotItBtn || "Got it")))));
   }
   async function startLiquifyOnboarding() {
     if (localStorage.getItem("liquify-onboarding-done")) return;
@@ -3889,88 +4322,6 @@
       container.remove();
     };
     ReactDOM.render(/* @__PURE__ */ React.createElement(LiquifyOnboarding, { onFinish: finish }), container);
-  }
-
-  // src/settings/features/accent.ts
-  var NOT_ICON_ONLY = ':not([class*="button-icon-only--small"])';
-  var lastDynamicColor = null;
-  function resetDynamicAccentCache() {
-    lastDynamicColor = null;
-  }
-  function applyAccent2(color) {
-    document.documentElement.style.setProperty("--spice-button", color);
-    document.documentElement.style.setProperty("--spice-button-active", color);
-    document.documentElement.style.setProperty("--background-highlight", color);
-    document.documentElement.style.setProperty("--liquify-accent", color);
-    const css = `
-    .AZ6uIUy8_YPogVERteBi:hover .r9ZhqDYZeNTrb4R4Te8W { fill: ${color} !important; }
-    .AZ6uIUy8_YPogVERteBi:hover .t_sZQVE189C6jf_gtE_w { fill: ${color} !important; }
-    .e-91000-button-primary:hover .e-91000-button-primary__inner { background-color: ${color} !important; }
-    .e-91000-button-primary:active .e-91000-button-primary__inner { background-color: ${color} !important; }
-    .e-10180-legacy-button-primary:hover .e-10180-button-primary__inner { background-color: ${color} !important; }
-    .e-10180-legacy-button-primary:active .e-10180-button-primary__inner { background-color: ${color} !important; }
-    .e-10180-legacy-chip:hover > .e-10180-legacy-chip__inner.e-10180-legacy-chip__inner--selected { background-color: ${color} !important; }
-    .e-10310-legacy-button-primary:hover .e-10310-button-primary__inner { background-color: ${color} !important; }
-    .e-10310-legacy-button-primary:active .e-10310-button-primary__inner { background-color: ${color} !important; }
-    .e-10310-legacy-chip:hover > .e-10310-legacy-chip__inner.e-10310-legacy-chip__inner--selected { background-color: ${color} !important; }
-    [class*="-legacy-button-primary"]:hover > [class*="-button-primary__inner"] { background-color: ${color} !important; }
-    [class*="-legacy-button-primary"]:active > [class*="-button-primary__inner"] { background-color: ${color} !important; }
-    [class*="-legacy-chip"]:hover > [class*="-legacy-chip__inner"][class*="--selected"] { background-color: ${color} !important; }
-    .encore-dark-theme .encore-inverted-light-set${NOT_ICON_ONLY} { --background-base: ${color} !important; }
-    .LegacyChip__LegacyChipComponent-sc-tzfq94-0:hover > .ChipInnerComponent-sm-selected.ChipInnerComponent-sm-selected { background-color: ${color} !important; }
-    .button-module__button___hf2qg_marketplace { background-color: ${color} !important; }
-    .custom-playing-bar { fill: ${color} !important; }
-    .home-visualizer-bar { fill: ${color} !important; }
-  `;
-    updateStyle("liquify-button-style", css);
-    localStorage.setItem("liquify-accent-mode", "custom");
-    localStorage.setItem("liquify-custom-color", color);
-  }
-  function applyDynamicAccent() {
-    const dynamicColor = document.documentElement.style.getPropertyValue("--accent-color").trim();
-    if (!dynamicColor || dynamicColor === lastDynamicColor) return;
-    lastDynamicColor = dynamicColor;
-    applyAccent2(dynamicColor);
-    document.documentElement.style.setProperty("--liquify-dynamic-color", dynamicColor);
-    localStorage.setItem("liquify-accent-mode", "dynamic");
-  }
-  function resetAccentToDefault() {
-    document.documentElement.style.setProperty("--spice-button", "");
-    document.documentElement.style.setProperty("--spice-button-active", "");
-    document.documentElement.style.setProperty("--background-highlight", "");
-    document.documentElement.style.setProperty("--liquify-accent", "");
-    const css = `
-    .AZ6uIUy8_YPogVERteBi:hover .r9ZhqDYZeNTrb4R4Te8W { fill: #3be477; }
-    .AZ6uIUy8_YPogVERteBi:hover .t_sZQVE189C6jf_gtE_w { fill: #3be477; }
-    .e-91000-button-primary:hover .e-91000-button-primary__inner { background-color: #3be477; }
-    .e-91000-button-primary:active .e-91000-button-primary__inner { background-color: #3be477; }
-    .e-10180-legacy-button-primary:hover .e-10180-button-primary__inner { background-color: #3be477; }
-    .e-10180-legacy-button-primary:active .e-10180-button-primary__inner { background-color: #3be477; }
-    .e-10180-legacy-chip:hover > .e-10180-legacy-chip__inner.e-10180-legacy-chip__inner--selected { background-color: #3be477; }
-    .e-10310-legacy-button-primary:hover .e-10310-button-primary__inner { background-color: #3be477; }
-    .e-10310-legacy-button-primary:active .e-10310-button-primary__inner { background-color: #3be477; }
-    .e-10310-legacy-chip:hover > .e-10310-legacy-chip__inner.e-10310-legacy-chip__inner--selected { background-color: #3be477; }
-    [class*="-legacy-button-primary"]:hover > [class*="-button-primary__inner"] { background-color: #3be477; }
-    [class*="-legacy-button-primary"]:active > [class*="-button-primary__inner"] { background-color: #3be477; }
-    [class*="-legacy-chip"]:hover > [class*="-legacy-chip__inner"][class*="--selected"] { background-color: #3be477; }
-    .encore-dark-theme .encore-inverted-light-set${NOT_ICON_ONLY} { --background-base: #FFFFFF !important; }
-    .LegacyChip__LegacyChipComponent-sc-tzfq94-0:hover > .ChipInnerComponent-sm-selected.ChipInnerComponent-sm-selected { background-color: #f0f0f0 !important; }
-    .button-module__button___hf2qg_marketplace { background-color: #FFFFFF !important; }
-    .custom-playing-bar { fill: #3be477; }
-    .home-visualizer-bar { fill: #3be477; }
-  `;
-    updateStyle("liquify-button-style", css);
-    localStorage.setItem("liquify-accent-mode", "default");
-    localStorage.removeItem("liquify-custom-color");
-  }
-  function applyGlowAccent(color) {
-    document.documentElement.style.setProperty("--liquify-glow-accent", color);
-    localStorage.setItem("liquify-glow-mode", "custom");
-    localStorage.setItem("liquify-glow-color", color);
-  }
-  function resetGlowAccentToDefault() {
-    document.documentElement.style.setProperty("--liquify-glow-accent", "var(--accent-color)");
-    localStorage.setItem("liquify-glow-mode", "default");
   }
 
   // src/settings/features/artistScrollEffect.ts
@@ -4002,48 +4353,6 @@ ${HEADER_IMAGE} {
   }
 
   // src/settings/features/background.ts
-  async function fileToBase64(file) {
-    return await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  }
-  async function applyCustomArtistBackground(file) {
-    const img = await fileToBase64(file);
-    const tmpImg = new Image();
-    tmpImg.src = img;
-    await new Promise((r) => {
-      tmpImg.onload = () => r();
-    });
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const maxW = 1920, maxH = 1080;
-    let width = tmpImg.width, height = tmpImg.height;
-    if (width > maxW) {
-      height *= maxW / width;
-      width = maxW;
-    }
-    if (height > maxH) {
-      width *= maxH / height;
-      height = maxH;
-    }
-    canvas.width = width;
-    canvas.height = height;
-    ctx.drawImage(tmpImg, 0, 0, width, height);
-    const qualities = [0.92, 0.85, 0.7, 0.5];
-    for (const q2 of qualities) {
-      const compressed = canvas.toDataURL("image/jpeg", q2);
-      try {
-        localStorage.setItem("liquify-artist-bg-image", compressed);
-        return;
-      } catch (e) {
-      }
-    }
-    console.warn("Artist image too large for localStorage even at lowest quality");
-  }
   function applySavedBackground() {
     const mode = localStorage.getItem("liquify-bg-mode");
     const image = getLibraryUrl();
@@ -4070,12 +4379,11 @@ ${HEADER_IMAGE} {
   var ARTIST_BG_STYLE_ID = "liquify-artist-bg-style";
   function installArtistBackgroundController() {
     const STORAGE_KEY_MODE = "liquify-artist-bg-mode";
-    const STORAGE_KEY_CUSTOM = "liquify-artist-bg-image";
     const STORAGE_KEY_URL = "liquify-artist-bg-url";
     const getSavedMode = () => localStorage.getItem(STORAGE_KEY_MODE) || "theme";
     const setSavedMode = (mode) => localStorage.setItem(STORAGE_KEY_MODE, mode);
     function applyMode(mode) {
-      const image = mode === "custom" ? localStorage.getItem(STORAGE_KEY_CUSTOM) : mode === "url" ? localStorage.getItem(STORAGE_KEY_URL) : null;
+      const image = mode === "custom" ? getArtistLibraryUrl() : mode === "url" ? localStorage.getItem(STORAGE_KEY_URL) : null;
       let css = "";
       if (mode === "none") css = `${ARTIST_HEADER_IMAGE} { opacity: 0 !important; }`;
       else if (image) {
@@ -4086,7 +4394,8 @@ ${HEADER_IMAGE} {
     function applySavedModeIfArtist() {
       applyMode(getSavedMode());
     }
-    window.addEventListener("liquifyBackgroundChange", applySavedModeIfArtist);
+    window.addEventListener("liquifyArtistBackgroundChange", applySavedModeIfArtist);
+    ensureArtistLibraryApplied();
     applySavedModeIfArtist();
     return {
       applyMode,
@@ -4102,18 +4411,19 @@ ${HEADER_IMAGE} {
   var PLAYBAR_COVER_BORDER_RADIUS_KEY = "liquify-playbar-cover-border-radius";
   var PLAYBAR_COVER_DEFAULTS = { borderRadius: 12 };
   var LEGACY_PLAYBAR_COVER_DEFAULT_RADIUS = 8;
-  var PLAYBAR_COVER_SLOT = '[data-testid="now-playing-widget"] [data-testid="CoverSlotCollapsed__container"]';
+  var PLAYBAR_COVER_SLOT = ".main-coverSlotCollapsed-container";
+  var PLAYBAR_COVER_BUTTON = ".main-nowPlayingWidget-coverArtContainer";
   function applyPlaybarCoverBorderRadius(px) {
     const css = `
     ${PLAYBAR_COVER_SLOT},
-    ${PLAYBAR_COVER_SLOT} .ar_EqL2QE56qHRlOjjRL { border-radius: ${px}px !important; }
+    ${PLAYBAR_COVER_SLOT} ${PLAYBAR_COVER_BUTTON} { border-radius: ${px}px !important; }
   `;
     updateStyle("liquify-playbar-cover-radius", css);
     localStorage.setItem(PLAYBAR_COVER_BORDER_RADIUS_KEY, String(px));
   }
   function ensurePlaybarCoverBorderRadiusApplied() {
-    const comfyEnabled = readLS("liquify-comfy-cover-enabled", "hide");
-    let saved = readNum(PLAYBAR_COVER_BORDER_RADIUS_KEY, PLAYBAR_COVER_DEFAULTS.borderRadius);
+    const comfyEnabled = readLS("liquify-comfy-cover-enabled", "show");
+    let saved = readNum(PLAYBAR_COVER_BORDER_RADIUS_KEY, comfyEnabled === "show" ? 20 : PLAYBAR_COVER_DEFAULTS.borderRadius);
     if (comfyEnabled === "hide" && saved === LEGACY_PLAYBAR_COVER_DEFAULT_RADIUS) {
       saved = PLAYBAR_COVER_DEFAULTS.borderRadius;
       localStorage.setItem(PLAYBAR_COVER_BORDER_RADIUS_KEY, String(saved));
@@ -4128,12 +4438,28 @@ ${HEADER_IMAGE} {
   var CCA_MARGIN_BOTTOM_KEY = "liquify-comfy-cover-mb";
   var CCA_MARGIN_LEFT_KEY = "liquify-comfy-cover-ml";
   var CCA_DEFAULTS = {
-    enabled: "hide",
+    enabled: "show",
     width: 90,
     height: 90,
     marginBottom: 35,
     marginLeft: 0
   };
+  var SMALL_COVER = /\/image\/ab67616d0000(?:4851|11eb)/i;
+  var COVER_300 = "/image/ab67616d00001e02";
+  var COVER_640 = "/image/ab67616d0000b273";
+  function sharpenPlaybarCover() {
+    const img = document.querySelector(`${PLAYBAR_COVER_SLOT} img`);
+    if (!img || !SMALL_COVER.test(img.src)) return;
+    const needed = img.getBoundingClientRect().width * devicePixelRatio;
+    img.src = img.src.replace(SMALL_COVER, needed > 300 ? COVER_640 : COVER_300);
+  }
+  function installSharpPlaybarCover() {
+    host.Player?.on?.("track", () => {
+      for (const delay of [0, 120, 400, 1e3]) setTimeout(sharpenPlaybarCover, delay);
+    });
+    setInterval(sharpenPlaybarCover, 2e3);
+    sharpenPlaybarCover();
+  }
   function applyComfyCoverArt(setDefaultRadius = true) {
     const enabled = readLS(CCA_ENABLED_KEY, CCA_DEFAULTS.enabled);
     if (enabled === "hide") {
@@ -4159,7 +4485,8 @@ ${HEADER_IMAGE} {
       width: ${w2}px !important;
       height: ${h2}px !important;
       flex-shrink: 0;
-      margin-bottom: ${mb}px !important;
+      position: relative;
+      top: ${-mb / 2}px;
       margin-left: ${ml}px !important;
     }
     ${PLAYBAR_COVER_SLOT} :is(div, button, img, video) {
@@ -4175,12 +4502,738 @@ ${HEADER_IMAGE} {
     updateStyle("liquify-comfy-cover-art", css);
   }
 
+  // src/settings/features/player.ts
+  var PLAYER_WIDTH_MODE_KEY = "liquify-player-width";
+  var PLAYER_CUSTOM_W_KEY = "liquify-player-custom-width";
+  var PLAYER_CUSTOM_H_KEY = "liquify-player-custom-height";
+  var PLAYER_RADIUS_KEY = "liquify-player-radius";
+  var DEFAULT_CUSTOM_WIDTH = 80;
+  var DEFAULT_CUSTOM_HEIGHT = 88;
+  var DEFAULT_RADIUS = 30;
+  var PLAYER_BAR = ".Root__now-playing-bar";
+  var STYLE_ID4 = "liquify-player-style";
+  function getPlayerElement() {
+    return document.querySelector(PLAYER_BAR);
+  }
+  function applyPlayerCss() {
+    const mode = localStorage.getItem(PLAYER_WIDTH_MODE_KEY) || "theme";
+    const radius = parseInt(localStorage.getItem(PLAYER_RADIUS_KEY) || String(DEFAULT_RADIUS), 10);
+    let size;
+    if (mode === "default") {
+      size = "width: 100%; margin: 0 auto 5px;";
+    } else if (mode === "custom") {
+      const w2 = parseFloat(localStorage.getItem(PLAYER_CUSTOM_W_KEY) || String(DEFAULT_CUSTOM_WIDTH));
+      const h2 = parseInt(localStorage.getItem(PLAYER_CUSTOM_H_KEY) || String(DEFAULT_CUSTOM_HEIGHT), 10);
+      size = `width: ${Number.isFinite(w2) ? w2 : DEFAULT_CUSTOM_WIDTH}%; height: ${Number.isFinite(h2) ? h2 : DEFAULT_CUSTOM_HEIGHT}px; margin: 0 auto 5px;`;
+    } else {
+      size = "width: 65%; margin: 0 auto 5px;";
+    }
+    updateStyle(
+      STYLE_ID4,
+      `:root ${PLAYER_BAR} { ${size} border-radius: ${Number.isFinite(radius) ? radius : DEFAULT_RADIUS}px; display: flex; flex-direction: column; justify-content: center; transition: width 0.45s cubic-bezier(0.32, 0.72, 0, 1), height 0.45s cubic-bezier(0.32, 0.72, 0, 1), margin 0.45s cubic-bezier(0.32, 0.72, 0, 1), border-radius 0.3s ease; }`
+    );
+  }
+  function applyPlayerWidth(mode) {
+    localStorage.setItem(PLAYER_WIDTH_MODE_KEY, mode);
+    applyPlayerCss();
+  }
+  function applyPlayerRadius(px) {
+    localStorage.setItem(PLAYER_RADIUS_KEY, String(px));
+    applyPlayerCss();
+  }
+  function ensurePlayerApplied() {
+    applyPlayerCss();
+  }
+
+  // src/settings/features/nextSongCard.ts
+  var NSC_SHOW_KEY = "liquify-nsc-show";
+  var NSC_POSITION_KEY = "liquify-nsc-position";
+  var NSC_HEIGHT_KEY = "liquify-nsc-height";
+  var NSC_MAX_WIDTH_KEY = "liquify-nsc-max-width";
+  var NSC_GAP_KEY = "liquify-nsc-gap";
+  var NSC_COVER_SIZE_KEY = "liquify-nsc-cover-size";
+  var NSC_HPAD_KEY = "liquify-nsc-hpad";
+  var NSC_VPAD_KEY = "liquify-nsc-vpad";
+  var NSC_GAP_PLAYER_KEY = "liquify-nsc-gap-player";
+  var NSC_BORDER_RADIUS_KEY = "liquify-nsc-border-radius";
+  var NSC_COVER_BORDER_RADIUS_KEY = "liquify-nsc-cover-border-radius";
+  var NSC_BLUR_KEY = "liquify-nsc-blur";
+  var NSC_COVER_FLIP_KEY = "liquify-nsc-cover-flip";
+  function isNscCoverFlipOn() {
+    return readLS(NSC_COVER_FLIP_KEY, "on") === "on";
+  }
+  var NSC_DEFAULTS = {
+    show: "show",
+    position: "left",
+    height: 80,
+    maxWidth: 256,
+    gap: 10,
+    coverSize: 55,
+    hPad: 10,
+    vPad: 8,
+    gapToPlayer: 7,
+    borderRadius: 20,
+    coverBorderRadius: 13,
+    blur: 5
+  };
+  function getNscValues() {
+    return {
+      show: readLS(NSC_SHOW_KEY, NSC_DEFAULTS.show),
+      position: readLS(NSC_POSITION_KEY, NSC_DEFAULTS.position),
+      height: readNum(NSC_HEIGHT_KEY, NSC_DEFAULTS.height),
+      maxWidth: readNum(NSC_MAX_WIDTH_KEY, NSC_DEFAULTS.maxWidth),
+      gap: readNum(NSC_GAP_KEY, NSC_DEFAULTS.gap),
+      coverSize: readNum(NSC_COVER_SIZE_KEY, NSC_DEFAULTS.coverSize),
+      hPad: readNum(NSC_HPAD_KEY, NSC_DEFAULTS.hPad),
+      vPad: readNum(NSC_VPAD_KEY, NSC_DEFAULTS.vPad),
+      gapToPlayer: readNum(NSC_GAP_PLAYER_KEY, NSC_DEFAULTS.gapToPlayer),
+      borderRadius: readNum(NSC_BORDER_RADIUS_KEY, NSC_DEFAULTS.borderRadius),
+      coverBorderRadius: readNum(NSC_COVER_BORDER_RADIUS_KEY, NSC_DEFAULTS.coverBorderRadius),
+      blur: readNum(NSC_BLUR_KEY, NSC_DEFAULTS.blur)
+    };
+  }
+  function applyNextSongCardStyle() {
+    const v2 = getNscValues();
+    if (v2.show === "hide") {
+      updateStyle("liquify-next-song-card-style", "#liquify-next-song-card { display: none !important; }");
+      return;
+    }
+    const css = `
+    #liquify-next-song-card {
+      --glass-filter: url(#glass-filter--r1-7);
+      position: fixed;
+      z-index: 999;
+      height: ${v2.height}px;
+      max-width: ${v2.maxWidth}px;
+      padding: ${v2.vPad}px ${v2.hPad}px;
+      display: flex;
+      align-items: center;
+      gap: ${v2.gap}px;
+      border-radius: ${v2.borderRadius}px;
+      --liquify-nsc-blur: ${v2.blur}px;
+      background-color: transparent;
+      box-shadow: var(--liquify-shadow);
+      color: #fff;
+      pointer-events: auto;
+      overflow: hidden;
+      isolation: isolate;
+      transition: opacity 0.3s ease, transform 0.3s ease, width 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+      box-sizing: border-box;
+    }
+    #liquify-next-song-card.nsc-hidden {
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+    }
+    #liquify-next-song-card.nsc-cinema-hidden {
+      opacity: 0;
+      pointer-events: none;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      box-shadow: none !important;
+    }
+    #liquify-next-song-card.nsc-unplaced {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #liquify-next-song-card.nsc-watchfeed-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #liquify-next-song-card .nsc-cover-frame {
+      position: relative;
+      width: ${v2.coverSize}px;
+      height: ${v2.coverSize}px;
+      border-radius: ${v2.coverBorderRadius}px;
+      overflow: hidden;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: transform 0.2s ease;
+    }
+    #liquify-next-song-card .nsc-cover-frame:hover {
+      transform: scale(1.08);
+    }
+    #liquify-next-song-card .nsc-cover-frame::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow: var(--liquify-shadow);
+      pointer-events: none;
+    }
+    #liquify-next-song-card .nsc-cover {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: inherit;
+    }
+    #liquify-next-song-card .nsc-info {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      overflow: hidden;
+      min-width: 0;
+      gap: 1px;
+    }
+    #liquify-next-song-card .nsc-marquee {
+      overflow: hidden;
+      white-space: nowrap;
+      position: relative;
+      line-height: 0.5;
+    }
+    #liquify-next-song-card .nsc-marquee.nsc-scrolling {
+      mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+    }
+    #liquify-next-song-card .nsc-marquee-inner {
+      display: inline-block;
+      white-space: nowrap;
+    }
+    #liquify-next-song-card .nsc-marquee.nsc-scrolling .nsc-marquee-inner {
+    }
+    #liquify-next-song-card .nsc-title-link,
+    #liquify-next-song-card .nsc-artist-link {
+      text-decoration: none;
+      color: inherit;
+      cursor: pointer;
+    }
+    #liquify-next-song-card .nsc-title-link:hover,
+    #liquify-next-song-card .nsc-artist-link:hover {
+      text-decoration: underline;
+    }
+    #liquify-next-song-card .nsc-title {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      line-height: 1.3;
+      color: var(--text-base, #fff);
+    }
+    #liquify-next-song-card .nsc-artist {
+      font-size: 11px;
+      font-weight: 400;
+      opacity: 0.7;
+      white-space: nowrap;
+      line-height: 1.3;
+      color: var(--text-subdued, rgba(255,255,255,0.7));
+    }
+  `;
+    updateStyle("liquify-next-song-card-style", css);
+  }
+  function installNextSongCard() {
+    applyNextSongCardStyle();
+    let card = null;
+    let lastUri = "";
+    const PLAYABLE_URI = /^spotify:(track|episode|local):/;
+    function isPlayableEntry(track) {
+      const uri = track?.uri;
+      if (typeof uri !== "string" || !PLAYABLE_URI.test(uri)) return false;
+      return !!String(track?.metadata?.title || "").trim();
+    }
+    function getNextTrack() {
+      try {
+        const queue = host.Platform?.PlayerAPI?._queue;
+        const nextTracks = (queue?._queue || queue?._state)?.nextTracks;
+        if (!nextTracks || nextTracks.length === 0) return null;
+        for (const entry of nextTracks) {
+          const t = entry?.contextTrack || entry;
+          if (isPlayableEntry(t)) return t;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    }
+    function extractImageUrl(track) {
+      try {
+        const meta = track.metadata || {};
+        if (meta.image_url) return meta.image_url;
+        if (meta.image_xlarge_url) return meta.image_xlarge_url;
+        if (meta.image_large_url) return meta.image_large_url;
+        if (meta.image_small_url) return meta.image_small_url;
+        const artUri = meta.artist_uri || "";
+        const albumImages = meta["image_url"] || "";
+        if (albumImages && albumImages.startsWith("spotify:image:")) {
+          const id = albumImages.replace("spotify:image:", "");
+          return `https://i.scdn.co/image/${id}`;
+        }
+      } catch {
+      }
+      return "";
+    }
+    function resolveSpotifyImage(url) {
+      if (!url) return "";
+      if (url.startsWith("spotify:image:")) {
+        const id = url.replace("spotify:image:", "");
+        return `https://i.scdn.co/image/${id}`;
+      }
+      return url;
+    }
+    function openUri(uri) {
+      const parts = uri.split(":");
+      if (parts.length >= 3) host.Navigation?.go(`/${parts[1]}/${parts.slice(2).join(":")}`);
+    }
+    function ensureCard() {
+      if (!card || !card.isConnected) {
+        card = document.createElement("div");
+        card.id = "liquify-next-song-card";
+        card.className = "nsc-hidden";
+        card.innerHTML = `
+        <div class="nsc-cover-frame"><img class="nsc-cover" src="" alt="" data-uri="" /></div>
+        <div class="nsc-info">
+          <div class="nsc-marquee nsc-title-wrap">
+            <span class="nsc-marquee-inner"><a class="nsc-title nsc-title-link" href="#"></a></span>
+          </div>
+          <div class="nsc-marquee nsc-artist-wrap">
+            <span class="nsc-marquee-inner"><a class="nsc-artist nsc-artist-link" href="#"></a></span>
+          </div>
+        </div>
+      `;
+        card.addEventListener("click", (e) => {
+          const target = e.target;
+          if (target.classList.contains("nsc-cover")) {
+            e.preventDefault();
+            openUri(target.getAttribute("data-uri") || "");
+            return;
+          }
+          const link = target.closest("a[data-uri]");
+          if (!link) return;
+          e.preventDefault();
+          openUri(link.getAttribute("data-uri") || "");
+        });
+        document.body.appendChild(card);
+      }
+      return card;
+    }
+    function resetMarquee(wrap) {
+      const inner = wrap.querySelector(".nsc-marquee-inner");
+      if (!inner) return;
+      wrap.classList.remove("nsc-scrolling");
+      if (inner._nscAnim) {
+        try {
+          inner._nscAnim.cancel();
+        } catch {
+        }
+        inner._nscAnim = null;
+      }
+      inner.style.transform = "";
+      while (inner.childElementCount > 1) inner.removeChild(inner.lastChild);
+    }
+    function setupMarquee(wrap) {
+      const inner = wrap.querySelector(".nsc-marquee-inner");
+      if (!inner) return;
+      const textEl = inner.firstElementChild;
+      if (!textEl) return;
+      resetMarquee(wrap);
+      const origOverflow = wrap.style.overflow;
+      wrap.style.overflow = "visible";
+      const textWidth = inner.scrollWidth;
+      const containerWidth = wrap.offsetWidth;
+      wrap.style.overflow = origOverflow || "";
+      if (textWidth > containerWidth && containerWidth > 0) {
+        const gap = 48;
+        const clone = textEl.cloneNode(true);
+        clone.removeAttribute("data-uri");
+        clone.style.pointerEvents = "none";
+        clone.style.marginLeft = gap + "px";
+        inner.appendChild(clone);
+        const scrollDist = textWidth + gap;
+        const duration = Math.max(5e3, scrollDist / 20 * 1e3);
+        wrap.classList.add("nsc-scrolling");
+        const anim = inner.animate(
+          [
+            { transform: "translateX(0)" },
+            { transform: `translateX(-${scrollDist}px)` }
+          ],
+          {
+            duration,
+            iterations: Infinity,
+            easing: "linear"
+          }
+        );
+        inner._nscAnim = anim;
+      } else {
+        wrap.classList.remove("nsc-scrolling");
+      }
+    }
+    function repositionCard() {
+      if (!card || !card.isConnected) return;
+      const player3 = getPlayerElement();
+      const rect = player3?.getBoundingClientRect();
+      const unplaced = !rect || rect.width === 0;
+      card.classList.toggle("nsc-unplaced", unplaced);
+      if (unplaced) return;
+      const v2 = getNscValues();
+      const cardHeight = card.offsetHeight || v2.height;
+      const top = `${rect.top - cardHeight - v2.gapToPlayer}px`;
+      const right = v2.position === "right";
+      const left = right ? "auto" : `${rect.left}px`;
+      const rightEdge = right ? `${document.documentElement.clientWidth - rect.right}px` : "auto";
+      if (card.style.top !== top) card.style.top = top;
+      if (card.style.left !== left) card.style.left = left;
+      if (card.style.right !== rightEdge) card.style.right = rightEdge;
+    }
+    const WIDTH_MS = 400;
+    let marqueeTimer = 0;
+    function fitWidth(el, wraps) {
+      wraps.forEach(resetMarquee);
+      const from = el.getBoundingClientRect().width;
+      el.style.width = "";
+      const to = el.getBoundingClientRect().width;
+      const animate = from > 0 && Math.abs(from - to) > 0.5;
+      if (animate) {
+        el.style.width = `${from}px`;
+        void el.offsetWidth;
+      }
+      el.style.width = `${to}px`;
+      window.clearTimeout(marqueeTimer);
+      marqueeTimer = window.setTimeout(() => wraps.forEach(setupMarquee), animate ? WIDTH_MS + 20 : 0);
+    }
+    function updateCard() {
+      const v2 = getNscValues();
+      if (v2.show === "hide") {
+        if (card) card.classList.toggle("nsc-hidden", true);
+        return;
+      }
+      const next = getNextTrack();
+      if (!next) {
+        if (card) card.classList.toggle("nsc-hidden", true);
+        lastUri = "";
+        return;
+      }
+      const uri = next.uri || "";
+      const meta = next.metadata || {};
+      const title = meta.title || "";
+      const albumUri = meta.album_uri || "";
+      const allArtists = [];
+      if (meta.artist_name) {
+        allArtists.push({ name: meta.artist_name, uri: meta.artist_uri || "" });
+      }
+      for (let i2 = 1; ; i2++) {
+        const name = meta[`artist_name:${i2}`];
+        if (!name) break;
+        allArtists.push({ name, uri: meta[`artist_uri:${i2}`] || "" });
+      }
+      const artistUri = allArtists[0]?.uri || "";
+      const imageRaw = meta.image_url || meta.image_xlarge_url || meta.image_large_url || meta.image_small_url || "";
+      const image = resolveSpotifyImage(imageRaw);
+      const el = ensureCard();
+      if (!el) return;
+      const coverEl = el.querySelector(".nsc-cover");
+      const titleLink = el.querySelector(".nsc-title-link");
+      const artistInner = el.querySelector(".nsc-artist-wrap .nsc-marquee-inner");
+      const titleWrap = el.querySelector(".nsc-title-wrap");
+      const artistWrap = el.querySelector(".nsc-artist-wrap");
+      if (coverEl) {
+        const frame2 = coverEl.parentElement;
+        if (image) {
+          if (coverEl.getAttribute("src") !== image) coverEl.src = image;
+          if (frame2.style.display) frame2.style.display = "";
+        } else if (frame2.style.display !== "none") {
+          frame2.style.display = "none";
+        }
+        const dataUri = albumUri || uri;
+        if (dataUri && coverEl.getAttribute("data-uri") !== dataUri) coverEl.setAttribute("data-uri", dataUri);
+      }
+      if (uri !== lastUri) {
+        if (titleLink) {
+          titleLink.textContent = title;
+          if (uri) {
+            titleLink.setAttribute("data-uri", uri);
+          } else {
+            titleLink.removeAttribute("data-uri");
+          }
+        }
+        if (artistInner) {
+          artistInner.innerHTML = "";
+          const artistContainer = document.createElement("span");
+          artistContainer.className = "nsc-artist nsc-artist-container";
+          allArtists.forEach((a, idx) => {
+            if (idx > 0) {
+              const sep = document.createTextNode(", ");
+              artistContainer.appendChild(sep);
+            }
+            const link = document.createElement("a");
+            link.className = "nsc-artist nsc-artist-link";
+            link.textContent = a.name;
+            link.href = "#";
+            if (a.uri) link.setAttribute("data-uri", a.uri);
+            artistContainer.appendChild(link);
+          });
+          artistInner.appendChild(artistContainer);
+        }
+      }
+      el.classList.toggle("nsc-hidden", false);
+      repositionCard();
+      if (uri !== lastUri) {
+        lastUri = uri;
+        fitWidth(el, [titleWrap, artistWrap].filter(Boolean));
+        repositionCard();
+      }
+    }
+    setInterval(() => {
+      try {
+        updateCard();
+      } catch {
+      }
+    }, 1e3);
+    window.addEventListener("resize", repositionCard);
+    document.addEventListener("scroll", repositionCard, true);
+    const observePlayer = async () => {
+      while (!getPlayerElement()) await sleep(300);
+      const player3 = getPlayerElement();
+      if (player3) {
+        const ro = new ResizeObserver(repositionCard);
+        ro.observe(player3);
+      }
+    };
+    observePlayer();
+    const waitForPlayer = async () => {
+      while (typeof host.Player?.on !== "function") await sleep(300);
+      host.Player.on("track", () => {
+        setTimeout(updateCard, 300);
+      });
+      setTimeout(updateCard, 500);
+    };
+    waitForPlayer();
+    window.addEventListener("liquifyNscUpdate", () => {
+      applyNextSongCardStyle();
+      lastUri = "";
+      updateCard();
+    });
+    const PLAYER_BAR_FADE = ".hoqvQKg_ytpgc8RtcA5G";
+    const PLAYER_BAR_HIDDEN = "now-playing-bar--hidden-in-cinema";
+    let barObserver = null;
+    let lastBar = null;
+    function watchPlayerBar() {
+      const el = document.querySelector(PLAYER_BAR_FADE);
+      if (el === lastBar) return;
+      lastBar = el;
+      barObserver?.disconnect();
+      barObserver = null;
+      const apply2 = () => card?.classList.toggle("nsc-cinema-hidden", !!el?.classList.contains(PLAYER_BAR_HIDDEN));
+      if (el) {
+        barObserver = new MutationObserver(apply2);
+        barObserver.observe(el, { attributes: true, attributeFilter: ["class"] });
+      }
+      apply2();
+    }
+    setInterval(watchPlayerBar, 1e3);
+    function watchFeed() {
+      if (!card) return;
+      card.classList.toggle(
+        "nsc-watchfeed-hidden",
+        !!document.querySelector(".SPdudH_e0W3Pf1U5TmGi")
+      );
+    }
+    setInterval(watchFeed, 1e3);
+  }
+
+  // src/settings/features/coverFlip.ts
+  var COVER_FLIP_KEY = "liquify-cover-flip";
+  var NPV_COVER_ANIM_KEY = "liquify-npv-cover-anim";
+  var NPV_COVER_SLOT = ".main-nowPlayingView-coverArtContainer";
+  var OUT_MS = 180;
+  var IN_MS = 520;
+  var LOAD_WAIT_MS = 400;
+  var OVERLAY_CLASS = "liquify-cover-flip-old";
+  function isCoverFlipOn() {
+    return readLS(COVER_FLIP_KEY, "on") === "on";
+  }
+  function setCoverFlip(on) {
+    localStorage.setItem(COVER_FLIP_KEY, on ? "on" : "off");
+  }
+  function getNpvCoverAnim() {
+    const mode = readLS(NPV_COVER_ANIM_KEY, "swipe");
+    return mode === "flip" || mode === "off" ? mode : "swipe";
+  }
+  function setNpvCoverAnim(mode) {
+    localStorage.setItem(NPV_COVER_ANIM_KEY, mode);
+  }
+  var srcOf = (img) => img?.currentSrc || img?.src || "";
+  var ALBUM_ART = /^ab67616d[0-9a-f]{8}([0-9a-f]{24})$/i;
+  var ART_SIZES = ["ab67616d00004851", "ab67616d000011eb", "ab67616d00001e02", "ab67616d0000b273"];
+  var PRELOAD_KEEP = 8;
+  var preloaded = /* @__PURE__ */ new Map();
+  function imageIdOf(item) {
+    const ctx = item?.contextTrack || item;
+    const meta = ctx?.metadata || {};
+    const candidates = [
+      meta.image_xlarge_url,
+      meta.image_large_url,
+      meta.image_url,
+      meta.image_small_url,
+      item?.image,
+      ctx?.album?.images?.[0]?.url,
+      item?.album?.images?.[0]?.url
+    ];
+    for (const c2 of candidates) {
+      const m2 = typeof c2 === "string" && c2.match(/(?:spotify:image:|\/image\/)([0-9a-f]{40})/i);
+      if (m2) return m2[1].toLowerCase();
+    }
+    return "";
+  }
+  function preload(item) {
+    const id = imageIdOf(item);
+    if (!id || preloaded.has(id)) return;
+    const art = id.match(ALBUM_ART);
+    const urls = art ? ART_SIZES.map((code) => `https://i.scdn.co/image/${code}${art[1]}`) : [`https://i.scdn.co/image/${id}`];
+    preloaded.set(id, urls.map((url) => Object.assign(new Image(), { decoding: "async", src: url })));
+    if (preloaded.size > PRELOAD_KEEP) preloaded.delete(preloaded.keys().next().value);
+  }
+  function preloadNeighbours() {
+    try {
+      const queue = host.Queue;
+      preload(queue?.next?.[0]);
+      preload(queue?.next?.[1]);
+      const previous = queue?.previous;
+      preload(previous?.[previous.length - 1]);
+    } catch {
+    }
+  }
+  var uriOf = (item) => {
+    const ctx = item?.contextTrack || item;
+    return ctx?.uri || item?.uri || "";
+  };
+  function flipper(slotSelector, enabled) {
+    let lastSrc = "";
+    let running = [];
+    let overlay = null;
+    let token = 0;
+    const image = () => document.querySelector(`${slotSelector} img:not(.${OVERLAY_CLASS})`);
+    const stop2 = () => {
+      for (const a of running) a.cancel();
+      running = [];
+      overlay?.remove();
+      overlay = null;
+    };
+    const remember2 = () => {
+      lastSrc = srcOf(image()) || lastSrc;
+    };
+    const turnIn = (slot, turn, dir, mine) => {
+      const start3 = performance.now();
+      const ready = () => {
+        const img = image();
+        return !!img && srcOf(img) !== lastSrc && img.complete && img.naturalWidth > 0;
+      };
+      const go = () => {
+        if (mine !== token) return;
+        if (!ready() && performance.now() - start3 < LOAD_WAIT_MS) {
+          requestAnimationFrame(go);
+          return;
+        }
+        overlay?.remove();
+        overlay = null;
+        const anim = slot.animate(
+          [
+            { transform: turn(-90 * dir), easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
+            { transform: turn(9 * dir), offset: 0.6, easing: "ease-in-out" },
+            { transform: turn(-2.5 * dir), offset: 0.83, easing: "ease-in-out" },
+            { transform: turn(0) }
+          ],
+          { duration: IN_MS }
+        );
+        for (const a of running) a.cancel();
+        running = [anim];
+        anim.onfinish = () => {
+          if (mine !== token) return;
+          running = [];
+          remember2();
+        };
+      };
+      go();
+    };
+    return {
+      rememberIfIdle() {
+        if (!running.length && !overlay) remember2();
+      },
+      flip(dir) {
+        stop2();
+        const mine = ++token;
+        const slot = document.querySelector(slotSelector);
+        if (!slot || !enabled() || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          remember2();
+          return;
+        }
+        const depth = Math.round(Math.max(520, slot.offsetWidth * 5.5));
+        const turn = (deg) => `perspective(${depth}px) rotateY(${deg}deg)`;
+        if (lastSrc) {
+          overlay = document.createElement("img");
+          overlay.className = OVERLAY_CLASS;
+          overlay.src = lastSrc;
+          overlay.alt = "";
+          Object.assign(overlay.style, {
+            position: "absolute",
+            inset: "0",
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            borderRadius: "inherit",
+            pointerEvents: "none"
+          });
+          slot.appendChild(overlay);
+        }
+        const away = slot.animate(
+          [{ transform: turn(0) }, { transform: turn(90 * dir) }],
+          { duration: OUT_MS, easing: "cubic-bezier(0.55, 0, 0.8, 0.4)", fill: "forwards" }
+        );
+        running = [away];
+        away.onfinish = () => {
+          if (mine === token) turnIn(slot, turn, dir, mine);
+        };
+      }
+    };
+  }
+  function installCoverFlip() {
+    const player3 = host.Player;
+    if (!player3?.on) return;
+    const covers = [
+      flipper(PLAYBAR_COVER_SLOT, isCoverFlipOn),
+      flipper(NPV_COVER_SLOT, () => getNpvCoverAnim() === "flip"),
+      flipper("#liquify-next-song-card .nsc-cover-frame", isNscCoverFlipOn)
+    ];
+    let lastUri = uriOf(player3.track);
+    setInterval(() => {
+      covers.forEach((c2) => c2.rememberIfIdle());
+      preloadNeighbours();
+    }, 2e3);
+    covers.forEach((c2) => c2.rememberIfIdle());
+    preloadNeighbours();
+    let backAt = 0;
+    const markBack = () => {
+      backAt = Date.now();
+    };
+    document.addEventListener("pointerdown", (e) => {
+      if (e.target?.closest?.('[data-testid="control-button-skip-back"]')) markBack();
+    }, true);
+    document.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.key === "ArrowLeft") markBack();
+    }, true);
+    if (typeof player3.previous === "function") {
+      const previous = player3.previous;
+      patch(player3, "previous", (...args) => {
+        markBack();
+        return previous.apply(player3, args);
+      });
+    }
+    player3.on("track", () => {
+      const uri = uriOf(player3.track);
+      if (!uri || uri === lastUri) return;
+      const back = Date.now() - backAt < 1500;
+      backAt = 0;
+      lastUri = uri;
+      covers.forEach((c2) => c2.flip(back ? -1 : 1));
+      setTimeout(preloadNeighbours, 600);
+    });
+  }
+
   // src/settings/features/coverSwipe.ts
   function installCoverSwipe() {
     (() => {
       const anyWin = window;
-      const STYLE_ID18 = "cs-cover-swipe";
+      const STYLE_ID20 = "cs-cover-swipe";
       const TRACK_ID = "cs-track";
+      const HOST_CLASS = "cs-host";
       const TRAVEL = 2;
       const DURATION = Math.round(300 * TRAVEL * 0.9);
       const SETTLE = 190;
@@ -4195,21 +5248,19 @@ ${HEADER_IMAGE} {
       const CANVAS_GAP_GRACE = 150;
       const CANVAS_SEL = CANVAS_CONTAINER_SEL;
       const VIDEO_SEL = "#VideoPlayerNpv_ReactPortal";
-      const CINEMA_SEL = ".Gs2EwEu259e_Q_vcVyCx";
-      const CONTAINER_SEL = ".BGdcsJhkf4JOCIGu5one";
-      const SPOTIFY_COVER_SEL = ".p0UCDR70bGAS2xsqZuTq";
-      const SIDEBAR_SEL = ".D0qWErHdvHknfXqr6zOl";
-      document.getElementById(STYLE_ID18)?.remove();
+      const CINEMA_SEL = ".Root__cinema-view";
+      const CONTAINER_SEL = ".main-nowPlayingView-coverArtContainer";
+      const SPOTIFY_COVER_SEL = ".main-nowPlayingView-coverArtVisualEnhancement";
+      const SIDEBAR_SEL = ".Root__right-sidebar";
+      document.getElementById(STYLE_ID20)?.remove();
       anyWin.__coverSwipeOff?.();
       const style = document.createElement("style");
-      style.id = STYLE_ID18;
+      style.id = STYLE_ID20;
       style.textContent = `
-        ${CONTAINER_SEL}:has(#${TRACK_ID}) > ${SPOTIFY_COVER_SEL} {
+        ${CONTAINER_SEL}.${HOST_CLASS} > ${SPOTIFY_COVER_SEL} {
             visibility: hidden !important;
         }
-        /* user.css rims the slot itself; with the swipe on each cover carries its
-           own rim (.cs-slot::after), and the slot's would stay put while they move. */
-        ${CONTAINER_SEL}:has(#${TRACK_ID})::after {
+        ${CONTAINER_SEL}.${HOST_CLASS}::after {
             display: none !important;
         }
         #${TRACK_ID} {
@@ -4222,15 +5273,7 @@ ${HEADER_IMAGE} {
             transform-origin: center top;
             transition: opacity ${CANVAS_FADE}ms ease, transform ${CANVAS_FADE}ms cubic-bezier(.4,0,.2,1);
         }
-        /* When a Canvas/video takes over, the cover doesn't just fade \u2014 it
-           expands downward toward the canvas (top-anchored scale) and collapses
-           back into itself when the canvas leaves. */
         #${TRACK_ID}.cs-hidden { opacity: 0; transform: scale(${CANVAS_SCALE}); }
-        /* The rim belongs to each cover, not to the track. On the track it was a
-           fixed frame around the artwork area \u2014 fine while the swipe was clipped
-           to that area, but now that a cover leaves the panel it has to take its
-           own edge with it. border-radius: inherit so it follows whatever shape
-           the slot is, square or the vinyl option's circle. */
         #${TRACK_ID} .cs-slot::after {
             content: '';
             position: absolute;
@@ -4240,14 +5283,6 @@ ${HEADER_IMAGE} {
             pointer-events: none;
             z-index: 10;
         }
-        /* A cover carries on past its own box and leaves the panel instead of
-           vanishing at the edge of the artwork. The neighbours are parked well
-           outside the sidebar (--cs-travel) and kept invisible until they are
-           actually part of a swipe \u2014 without that they would sit in plain view
-           either side of the cover, since nothing crops them here.
-
-           Nothing is clipped here, so the covers are free to travel across the
-           panel; the clipping happens at the sidebar instead (see below). */
         #${TRACK_ID} .cs-clip {
             position: absolute;
             inset: 0;
@@ -4255,34 +5290,10 @@ ${HEADER_IMAGE} {
             border-radius: 20px;
             --cs-travel: ${TRAVEL * 100}%;
         }
-        /* Where the travelling covers actually stop.
-           They have to leave their own box to be seen sliding, and anything that
-           overflows a scroll container is added to its scrollable width \u2014 which
-           is what made the whole sidebar draggable sideways. overflow-clip-margin
-           on the cover did not help: the expanded clip region counts again.
-           Clipping higher up does work, and clip rather than hidden is what
-           keeps these from becoming scroll containers of their own \u2014 the
-           vertical scrolling they do is untouched.
-
-           Which element actually cuts the cover short is not something to guess
-           at \u2014 Spotify nests several scrollers and wrappers between the artwork
-           and the sidebar, and naming them meant fixing one and being cut by the
-           next. unclipAncestors() walks the real chain at runtime and marks
-           every level that clips; this is what those levels then do.
-
-           clip with a margin rather than visible: these are scroll containers,
-           and an overflow-x of visible computes back to auto when the other axis
-           scrolls \u2014 which is what put the sidebar on a horizontal scrollbar in
-           the first place. Clipping keeps them from scrolling, and the margin is
-           what lets them keep painting outwards anyway. */
         .cs-unclip {
             overflow-x: clip !important;
             overflow-clip-margin: 100vw !important;
         }
-        /* A box that clips both ways without scrolling (the cover slot itself is
-           overflow:hidden) needs clip on both axes: next to a hidden y, clip on x
-           computes back to hidden and the margin is ignored, which stopped the
-           covers right at the slot's edges. */
         .cs-unclip.cs-unclip-both {
             overflow: clip !important;
         }
@@ -4292,10 +5303,6 @@ ${HEADER_IMAGE} {
             border-radius: 20px;
             will-change: transform;
         }
-        /* The picture sits one level in rather than on the slot itself. The slot
-           owns transform for the swipe, and the vinyl option needs a transform
-           of its own to spin the artwork \u2014 one element cannot carry both. With
-           the vinyl off this face fills its slot exactly, so it changes nothing. */
         #${TRACK_ID} .cs-face {
             position: absolute;
             inset: 0;
@@ -4309,16 +5316,9 @@ ${HEADER_IMAGE} {
         #${TRACK_ID} .cs-prev    { transform: translateX(calc(var(--cs-travel) * -1)); }
         #${TRACK_ID} .cs-next,
         #${TRACK_ID} .cs-prev    { visibility: hidden; }
-        /* The outgoing cover, which only has to leave. Unchanged curve and
-           unchanged duration \u2014 nobody sees it land, so it needs no settle. */
         #${TRACK_ID}.cs-animating .cs-slot {
             transition: transform ${DURATION}ms cubic-bezier(.4, 0, .2, 1);
         }
-        /* The arriving cover gets the spring, as two legs rather than one curve
-           (see SETTLE). The first runs to ${SLIDE_END}% of the total, which is
-           exactly the old ${DURATION}ms, on exactly the old easing \u2014 so the
-           swipe travels at the pace it always did. It stops ${OVERSHOOT}% of a
-           cover width past centre, and the remaining ${SETTLE}ms ease that back. */
         @keyframes liquifyCsArriveNext {
             0%   { transform: translateX(var(--cs-travel)); animation-timing-function: cubic-bezier(.4, 0, .2, 1); }
             ${SLIDE_END}% { transform: translateX(-${OVERSHOOT}%); animation-timing-function: cubic-bezier(.33, 0, .25, 1); }
@@ -4331,10 +5331,6 @@ ${HEADER_IMAGE} {
         }
         #${TRACK_ID}.cs-animating.cs-going-next .cs-next { animation: liquifyCsArriveNext ${TOTAL}ms both; }
         #${TRACK_ID}.cs-animating.cs-going-prev .cs-prev { animation: liquifyCsArrivePrev ${TOTAL}ms both; }
-        /* Only the two slots taking part are revealed. Showing every slot would
-           put the idle third one on screen too, stacked on the outgoing one.
-           visibility isn't interpolated, so each appears at its parked position
-           \u2014 which is off the panel \u2014 and slides in from there. */
         #${TRACK_ID}.cs-animating.cs-going-next .cs-current,
         #${TRACK_ID}.cs-animating.cs-going-next .cs-next,
         #${TRACK_ID}.cs-animating.cs-going-prev .cs-current,
@@ -4343,11 +5339,6 @@ ${HEADER_IMAGE} {
         #${TRACK_ID}.cs-animating.cs-going-next .cs-next    { transform: translateX(0); }
         #${TRACK_ID}.cs-animating.cs-going-prev .cs-current { transform: translateX(var(--cs-travel)); }
         #${TRACK_ID}.cs-animating.cs-going-prev .cs-prev    { transform: translateX(0); }
-        /* Lives inside the current slot's face (see crossfadeToNew), so it takes
-           that face's shape and, with the vinyl option on, its rotation \u2014 the
-           two pictures cross-fade on one turning disc instead of the overlay
-           standing still as a square on top of it. Below the vinyl furniture's
-           z-index 3, so the label and grooves stay on top of both. */
         #${TRACK_ID} .cs-fade-overlay {
             position: absolute;
             inset: 0;
@@ -4366,10 +5357,10 @@ ${HEADER_IMAGE} {
     `;
       document.head.appendChild(style);
       anyWin.liquifyCoverSwipeDebug = () => {
-        const start2 = document.querySelector(CONTAINER_SEL);
-        if (!start2) return "cover container not found";
+        const start3 = document.querySelector(CONTAINER_SEL);
+        if (!start3) return "cover container not found";
         const rows = [];
-        for (let el = start2; el && el !== document.documentElement; el = el.parentElement) {
+        for (let el = start3; el && el !== document.documentElement; el = el.parentElement) {
           const cs = getComputedStyle(el);
           const clips = cs.overflowX !== "visible";
           const containing = cs.transform !== "none" || cs.filter !== "none" || cs.backdropFilter !== "none" || cs.contain !== "none";
@@ -4386,13 +5377,13 @@ ${HEADER_IMAGE} {
             right: Math.round(r.right)
           });
         }
-        return { coverBox: start2.getBoundingClientRect().toJSON(), clippers: rows };
+        return { coverBox: start3.getBoundingClientRect().toJSON(), clippers: rows };
       };
       const trackToImageUrl = (t) => {
         if (!t) return "";
         const ctx = t.contextTrack || t;
         const meta = ctx.metadata || {};
-        const uri = meta.image_xlarge_url || meta.image_large_url || meta.image_url || meta.image_small_url;
+        const uri = meta.image_xlarge_url || meta.image_large_url || meta.image_url || meta.image_small_url || t.image;
         if (uri) {
           if (uri.startsWith("http")) return uri;
           if (uri.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + uri.split(":")[2];
@@ -4407,11 +5398,9 @@ ${HEADER_IMAGE} {
         const ctx = t.contextTrack || t;
         return ctx.uri || ctx.contextUri || t.uri || "";
       };
-      const getQueue = () => anyWin.Spicetify?.Queue || anyWin.Spicetify?.Platform?.PlayerAPI?._queue || {};
       const getCurrentItem = () => {
         try {
-          const data = anyWin.Spicetify?.Player?.data;
-          return data?.item || data?.track || null;
+          return host.Player?.track || null;
         } catch {
           return null;
         }
@@ -4425,17 +5414,15 @@ ${HEADER_IMAGE} {
       const getCurrentUri = () => trackToUri(getCurrentItem());
       const getNextItem = () => {
         try {
-          const q2 = getQueue();
-          return q2.nextTracks?.[0] || q2.next_tracks?.[0] || null;
+          return host.Queue?.next?.[0] || null;
         } catch {
           return null;
         }
       };
       const getPrevItem = () => {
         try {
-          const q2 = getQueue();
-          const arr = q2.prevTracks || q2.previous_tracks;
-          return arr?.[arr.length - 1] || null;
+          const previous = host.Queue?.previous;
+          return previous?.[previous.length - 1] || null;
         } catch {
           return null;
         }
@@ -4452,7 +5439,7 @@ ${HEADER_IMAGE} {
       const getPrevCoverUrl = () => trackToImageUrl(getPrevItem());
       const getNextUri = () => trackToUri(getNextItem());
       const getPrevUri = () => trackToUri(getPrevItem());
-      let prevUrl = "", currentUrl2 = "", nextUrl = "";
+      let prevUrl = "", currentUrl = "", nextUrl = "";
       let prevUri = "", currentUri = "", nextUri = "";
       let track = null, clip = null, prevSlot = null, currentSlot = null, nextSlot = null;
       let mountedContainer = null, origPosition = "";
@@ -4465,10 +5452,12 @@ ${HEADER_IMAGE} {
       let manualSkipPending = false;
       let manualSkipTimer = null;
       let lastCanvasOffAt = 0;
+      let songChangedAt = 0;
+      const sharp = (url) => url.replace(/\/image\/ab67616d0000(?:4851|11eb|1e02)/i, "/image/ab67616d0000b273");
       const setSlot = (slot, url) => {
         if (!slot) return;
         const face = slot.querySelector(".cs-face") || slot;
-        face.style.backgroundImage = url ? `url("${url}")` : "";
+        face.style.backgroundImage = url ? `url("${sharp(url)}")` : "";
       };
       const syncFromTruth = () => {
         if (!track) return;
@@ -4476,8 +5465,8 @@ ${HEADER_IMAGE} {
         const realUrl = getCurrentCoverUrl();
         if (realUri && realUri !== currentUri) {
           currentUri = realUri;
-          currentUrl2 = realUrl;
-          setSlot(currentSlot, currentUrl2);
+          currentUrl = realUrl;
+          setSlot(currentSlot, currentUrl);
         }
         const nNext = getNextCoverUrl(), nNextUri = getNextUri();
         if (nNextUri !== nextUri) {
@@ -4493,6 +5482,11 @@ ${HEADER_IMAGE} {
         }
       };
       const refreshAdjacent = () => {
+        const realUri = getCurrentUri();
+        if (realUri && realUri !== currentUri) {
+          if (Date.now() - songChangedAt > 1500) syncFromTruth();
+          return;
+        }
         const nNext = getNextCoverUrl(), nNextUri = getNextUri();
         if (nNextUri !== nextUri) {
           nextUri = nNextUri;
@@ -4526,8 +5520,8 @@ ${HEADER_IMAGE} {
       let unclipped = [];
       const unclipAncestors = (from) => {
         clearUnclipped();
-        const stop = document.querySelector(SIDEBAR_SEL);
-        for (let el = from; el && el !== stop; el = el.parentElement) {
+        const stop2 = document.querySelector(SIDEBAR_SEL);
+        for (let el = from; el && el !== stop2; el = el.parentElement) {
           const cs = getComputedStyle(el);
           if (cs.overflowX === "visible") continue;
           el.classList.add(UNCLIP_CLASS);
@@ -4539,9 +5533,10 @@ ${HEADER_IMAGE} {
         for (const el of unclipped) el.classList.remove(UNCLIP_CLASS, UNCLIP_BOTH_CLASS);
         unclipped = [];
       };
-      const mount = (container) => {
+      const mount3 = (container) => {
         if (track) return;
         mountedContainer = container;
+        container.classList.add(HOST_CLASS);
         origPosition = container.style.position;
         if (getComputedStyle(container).position === "static") {
           container.style.position = "relative";
@@ -4560,14 +5555,14 @@ ${HEADER_IMAGE} {
         track.appendChild(clip);
         container.appendChild(track);
         unclipAncestors(container);
-        currentUrl2 = getCurrentCoverUrl();
+        currentUrl = getCurrentCoverUrl();
         currentUri = getCurrentUri();
         prevUrl = getPrevCoverUrl();
         prevUri = getPrevUri();
         nextUrl = getNextCoverUrl();
         nextUri = getNextUri();
         setSlot(prevSlot, prevUrl);
-        setSlot(currentSlot, currentUrl2);
+        setSlot(currentSlot, currentUrl);
         setSlot(nextSlot, nextUrl);
         canvasVisible = checkCanvasVisible();
         if (canvasVisible) {
@@ -4603,6 +5598,7 @@ ${HEADER_IMAGE} {
         canvasObserver?.disconnect();
         canvasObserver = null;
         track.remove();
+        mountedContainer?.classList.remove(HOST_CLASS);
         if (mountedContainer && document.body.contains(mountedContainer)) {
           mountedContainer.style.position = origPosition;
         }
@@ -4682,8 +5678,8 @@ ${HEADER_IMAGE} {
         const truthUrl = getCurrentCoverUrl();
         if (truthUri && truthUri !== currentUri) {
           currentUri = truthUri;
-          currentUrl2 = truthUrl;
-          setSlot(currentSlot, currentUrl2);
+          currentUrl = truthUrl;
+          setSlot(currentSlot, currentUrl);
           prevUri = getPrevUri();
           prevUrl = getPrevCoverUrl();
           nextUri = getNextUri();
@@ -4712,18 +5708,18 @@ ${HEADER_IMAGE} {
         setTimeout(() => {
           if (!track) return;
           if (dir === "next") {
-            prevUrl = currentUrl2;
+            prevUrl = currentUrl;
             prevUri = currentUri;
-            currentUrl2 = nextUrl;
+            currentUrl = nextUrl;
             currentUri = nextUri;
           } else {
-            nextUrl = currentUrl2;
+            nextUrl = currentUrl;
             nextUri = currentUri;
-            currentUrl2 = prevUrl;
+            currentUrl = prevUrl;
             currentUri = prevUri;
           }
           setSlot(prevSlot, prevUrl);
-          setSlot(currentSlot, currentUrl2);
+          setSlot(currentSlot, currentUrl);
           setSlot(nextSlot, nextUrl);
           void track.offsetWidth;
           track.classList.remove("cs-animating", "cs-going-next", "cs-going-prev");
@@ -4750,18 +5746,18 @@ ${HEADER_IMAGE} {
         setTimeout(() => {
           if (!track) return;
           if (dir === "next") {
-            prevUrl = currentUrl2;
+            prevUrl = currentUrl;
             prevUri = currentUri;
-            currentUrl2 = newUrl;
+            currentUrl = newUrl;
             currentUri = newUri;
           } else {
-            nextUrl = currentUrl2;
+            nextUrl = currentUrl;
             nextUri = currentUri;
-            currentUrl2 = newUrl;
+            currentUrl = newUrl;
             currentUri = newUri;
           }
           setSlot(prevSlot, prevUrl);
-          setSlot(currentSlot, currentUrl2);
+          setSlot(currentSlot, currentUrl);
           setSlot(nextSlot, nextUrl);
           void track.offsetWidth;
           track.classList.remove("cs-animating", "cs-going-next", "cs-going-prev");
@@ -4777,7 +5773,7 @@ ${HEADER_IMAGE} {
         animating = true;
         const overlay = document.createElement("div");
         overlay.className = "cs-fade-overlay";
-        overlay.style.backgroundImage = `url("${newUrl}")`;
+        overlay.style.backgroundImage = `url("${sharp(newUrl)}")`;
         (currentSlot?.querySelector(".cs-face") || clip).appendChild(overlay);
         void overlay.offsetWidth;
         overlay.classList.add("cs-fade-in");
@@ -4787,11 +5783,11 @@ ${HEADER_IMAGE} {
             animating = false;
             return;
           }
-          prevUrl = currentUrl2;
+          prevUrl = currentUrl;
           prevUri = currentUri;
-          currentUrl2 = newUrl;
+          currentUrl = newUrl;
           currentUri = newUri;
-          setSlot(currentSlot, currentUrl2);
+          setSlot(currentSlot, currentUrl);
           overlay.remove();
           nextUri = getNextUri();
           nextUrl = getNextCoverUrl();
@@ -4814,7 +5810,7 @@ ${HEADER_IMAGE} {
         }, 1500);
       };
       const tryBack = () => {
-        const progress = anyWin.Spicetify?.Player?.getProgress?.();
+        const progress = host.Player?.position;
         if (typeof progress === "number" && progress >= SAME_SONG_THRESHOLD) return;
         if (!prevUri && !prevUrl) return;
         markManualSkip();
@@ -4840,6 +5836,7 @@ ${HEADER_IMAGE} {
       document.addEventListener("pointerdown", onPointerDown, true);
       document.addEventListener("keydown", onKeyDown, true);
       const onSongChange = () => {
+        songChangedAt = Date.now();
         if (!track) return;
         if (manualSkipPending) {
           manualSkipPending = false;
@@ -4862,30 +5859,30 @@ ${HEADER_IMAGE} {
             refreshAdjacent();
             return;
           }
-          if (freshUri === nextUri) {
+          if (freshUri === nextUri || currentUri && getPrevUri() === currentUri) {
             swipeWithKnownTarget("next", fresh, freshUri);
-          } else if (freshUri === prevUri) {
+          } else if (freshUri === prevUri || currentUri && getNextUri() === currentUri) {
             swipeWithKnownTarget("prev", fresh, freshUri);
           } else {
             crossfadeToNew(fresh, freshUri);
           }
         }, 80);
       };
-      let origNext, origBack;
-      const player = anyWin.Spicetify?.Player;
-      if (player && typeof player.next === "function" && typeof player.back === "function") {
-        origNext = player.next.bind(player);
-        origBack = player.back.bind(player);
-        player.next = (...a) => {
+      let origNext, origPrevious;
+      const player3 = host.Player;
+      if (player3 && typeof player3.next === "function" && typeof player3.previous === "function") {
+        origNext = player3.next.bind(player3);
+        origPrevious = player3.previous.bind(player3);
+        patch(player3, "next", (...a) => {
           markManualSkip();
           swipe("next");
           return origNext(...a);
-        };
-        player.back = (...a) => {
+        });
+        patch(player3, "previous", (...a) => {
           tryBack();
-          return origBack(...a);
-        };
-        player.addEventListener?.("songchange", onSongChange);
+          return origPrevious(...a);
+        });
+        player3.on?.("track", onSongChange);
       }
       let noQueueSince = 0;
       const QUEUE_GRACE = 1500;
@@ -4896,14 +5893,14 @@ ${HEADER_IMAGE} {
         if (queueOk) noQueueSince = 0;
         else if (noQueueSince === 0) noQueueSince = Date.now();
         const queueGone = !queueOk && noQueueSince !== 0 && Date.now() - noQueueSince >= QUEUE_GRACE;
-        const shouldMount = !cinemaActive && !!container && !queueGone;
+        const shouldMount = !cinemaActive && !!container && !queueGone && getNpvCoverAnim() === "swipe";
         if (!shouldMount && track) {
           unmount();
         } else if (shouldMount && !track) {
-          mount(container);
+          mount3(container);
         } else if (track && container && !container.contains(track)) {
           unmount();
-          mount(container);
+          mount3(container);
         }
       }, 200);
       anyWin.__coverSwipeOff = () => {
@@ -4912,23 +5909,84 @@ ${HEADER_IMAGE} {
         clearInterval(cinemaPoll);
         if (manualSkipTimer) clearTimeout(manualSkipTimer);
         unmount();
-        if (anyWin.Spicetify?.Player) {
-          Spicetify.Player.removeEventListener("songchange", onSongChange);
-          if (origNext) Spicetify.Player.next = origNext;
-          if (origBack) Spicetify.Player.back = origBack;
+        if (player3) {
+          player3.off?.("track", onSongChange);
         }
-        document.getElementById(STYLE_ID18)?.remove();
+        document.getElementById(STYLE_ID20)?.remove();
         delete anyWin.__coverSwipeOff;
       };
+      onStop(() => anyWin.__coverSwipeOff?.());
     })();
   }
 
-  // src/settings/features/vinylCoverArt.ts
-  var STYLE_ID3 = "liquify-vinyl-style";
-  var NPV_COVER_SLOT = ".BGdcsJhkf4JOCIGu5one";
-  var CINEMA_COVER = ".KgyieS7hpRUjZvjbSy43";
-  var PLAY_STATE_KEY = "liquifyVinylPlayState";
+  // src/settings/features/playState.ts
   var PLAYING_CLASS = "liquify-playing";
+  var PLAY_BUTTON = '[data-testid="control-button-playpause"]';
+  var PRESS_GRACE_MS = 1500;
+  var POLL_MS = 1e3;
+  var listeners = /* @__PURE__ */ new Set();
+  var watchedDocuments = /* @__PURE__ */ new WeakSet();
+  var playing = false;
+  var pressedAt = 0;
+  var installed = false;
+  function onPlayStateChange(listener) {
+    listeners.add(listener);
+    listener(playing);
+  }
+  function watchPlayPresses(doc) {
+    if (watchedDocuments.has(doc)) return;
+    watchedDocuments.add(doc);
+    doc.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      if (event.target?.closest?.(PLAY_BUTTON)) press();
+    }, true);
+    doc.addEventListener("keydown", (event) => {
+      if (event.code !== "Space" || event.repeat || isTyping(event.target)) return;
+      const focused = event.target?.closest?.('button, a, [role="button"]');
+      if (focused && !focused.matches(PLAY_BUTTON)) return;
+      press();
+    }, true);
+  }
+  function installPlayState() {
+    if (installed) return;
+    installed = true;
+    setPlaying(isReportedPlaying());
+    host.Player?.on?.("playpause", () => {
+      pressedAt = 0;
+      setPlaying(isReportedPlaying());
+    });
+    setInterval(() => {
+      if (pressedAt && performance.now() - pressedAt < PRESS_GRACE_MS) return;
+      pressedAt = 0;
+      setPlaying(isReportedPlaying());
+    }, POLL_MS);
+    watchPlayPresses(document);
+  }
+  function press() {
+    pressedAt = performance.now();
+    setPlaying(!playing);
+  }
+  function setPlaying(next) {
+    if (next === playing && document.documentElement.classList.contains(PLAYING_CLASS) === next) return;
+    playing = next;
+    document.documentElement.classList.toggle(PLAYING_CLASS, next);
+    listeners.forEach((listener) => listener(next));
+  }
+  function isReportedPlaying() {
+    return Boolean(host.Player?.isPlaying);
+  }
+  function isTyping(target) {
+    const el = target;
+    return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  }
+
+  // src/settings/features/vinylCoverArt.ts
+  var STYLE_ID5 = "liquify-vinyl-style";
+  var NPV_COVER_SLOT2 = ".main-nowPlayingView-coverArtContainer";
+  var CINEMA_COVER = ".jJ2WrAc0zo7qrUl1gywD";
+  var CINEMA_COVER_INNER = ".BGHUeQm5hyByuP4VnuHT";
+  var NPV_ARM_HOST = ".main-nowPlayingView-nowPlayingWidget";
+  var CINEMA_ARM_HOST = ".xv7LCaMR_vWH_rO6npSg";
   var VINYL_SPEED_KEY = "liquify-vinyl-speed";
   var VINYL_SPEED_DEFAULT = 12;
   var VINYL_SURFACES = {
@@ -4940,10 +5998,22 @@ ${HEADER_IMAGE} {
   function isVinylOn(surface) {
     return readLS(VINYL_SURFACES[surface].key, "off") === "on";
   }
+  var VINYL_DETAILS = {
+    grooves: { key: "liquify-vinyl-grooves", fallback: "on" },
+    label: { key: "liquify-vinyl-label", fallback: "on" },
+    tonearm: { key: "liquify-vinyl-tonearm", fallback: "off" }
+  };
+  function isVinylDetailOn(detail) {
+    const spec = VINYL_DETAILS[detail];
+    return readLS(spec.key, spec.fallback) === "on";
+  }
   function discFurniture(disc) {
+    const grooves = isVinylDetailOn("grooves");
+    const centre = isVinylDetailOn("label");
+    const layers = [grooves && `${disc}::before`, centre && `${disc}::after`].filter(Boolean);
+    if (!layers.length) return "";
     return `
-${disc}::before,
-${disc}::after {
+${layers.join(",\n")} {
   content: "";
   position: absolute;
   inset: 0;
@@ -4951,23 +6021,70 @@ ${disc}::after {
   pointer-events: none;
   z-index: 3;
 }
-/* The pressed grooves, drawn rather than imaged. Cleared through the middle,
-   where the label sits. */
+${grooves ? `
 ${disc}::before {
   background: repeating-radial-gradient(
     circle at 50% 50%,
     rgba(255, 255, 255, 0.055) 0 1px,
     rgba(0, 0, 0, 0.14) 1px 3px
   );
-  opacity: 0.5;
+  opacity: 0.5;${centre ? `
   mask-image: radial-gradient(circle at 50% 50%, transparent 0 22%, black 26%);
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 0 22%, black 26%);
-}
-/* Label and spindle in one paint: the dark hole sits over the accent disc. */
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 0 22%, black 26%);` : ""}
+}` : ""}
+${centre ? `
 ${disc}::after {
   background:
     radial-gradient(circle at 50% 50%, #06080b 0 6.5%, transparent 6.6%),
-    radial-gradient(circle at 50% 50%, var(--accent-color, #1ed760) 0 17%, transparent 17.1%);
+    radial-gradient(circle at 50% 50%, var(--liquify-accent, var(--accent-color, #1ed760)) 0 17%, transparent 17.1%);
+}` : ""}`;
+  }
+  var TONEARM_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<defs>
+<linearGradient id="alu" x1="0" x2="1"><stop offset="0" stop-color="#5b5e64"/><stop offset=".22" stop-color="#c9cbd0"/><stop offset=".42" stop-color="#ffffff"/><stop offset=".62" stop-color="#b4b6bc"/><stop offset="1" stop-color="#4f5258"/></linearGradient>
+<linearGradient id="gph" x1="0" x2="1"><stop offset="0" stop-color="#101114"/><stop offset=".35" stop-color="#4a4c53"/><stop offset=".55" stop-color="#2a2b31"/><stop offset="1" stop-color="#0c0d0f"/></linearGradient>
+<linearGradient id="disc" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7f7f9"/><stop offset=".5" stop-color="#9a9da3"/><stop offset="1" stop-color="#e2e3e7"/></linearGradient>
+<radialGradient id="base" cx=".4" cy=".35" r=".75"><stop offset="0" stop-color="#34363c"/><stop offset="1" stop-color="#0e0f12"/></radialGradient>
+</defs>
+<circle cx="86" cy="14" r="10" fill="url(#base)" stroke="rgba(255,255,255,.16)" stroke-width=".5"/>
+<circle cx="86" cy="14" r="7.6" fill="none" stroke="rgba(255,255,255,.08)" stroke-width=".5"/>
+<g transform="rotate(13.1 86 14)">
+<rect x="82.3" y="1.6" width="7.4" height="8" rx="1.3" fill="url(#gph)"/>
+<rect x="82.3" y="4.2" width="7.4" height=".45" fill="rgba(255,255,255,.22)"/>
+<rect x="82.3" y="6.6" width="7.4" height=".45" fill="rgba(255,255,255,.22)"/>
+<rect x="84.9" y="8.8" width="2.2" height="4" fill="url(#alu)"/>
+<path d="M84.6 15.5h2.8l-.5 47.2h-1.8z" fill="url(#alu)"/>
+<g transform="rotate(16 86 62)">
+<path d="M84.1 61.4h3.8l.5 9.4h-4.8z" fill="url(#alu)"/>
+<rect x="88.1" y="63.2" width="4.4" height="1.1" rx=".55" fill="url(#alu)"/>
+<rect x="84" y="69.4" width="4" height="3.6" rx=".7" fill="url(#gph)"/>
+<rect x="84.4" y="69.7" width="3.2" height=".35" fill="rgba(255,255,255,.18)"/>
+<rect x="85.6" y="72.9" width=".8" height="1" rx=".2" fill="#c8a24a"/>
+</g>
+</g>
+<circle cx="86" cy="14" r="5.6" fill="url(#disc)"/>
+<circle cx="86" cy="14" r="5.6" fill="none" stroke="rgba(0,0,0,.35)" stroke-width=".4"/>
+<circle cx="86" cy="14" r="2.6" fill="url(#gph)"/>
+<circle cx="85.2" cy="13.2" r=".7" fill="rgba(255,255,255,.55)"/>
+</svg>`;
+  function tonearmCss(host3, layer = "::after") {
+    return `
+${host3} { position: relative; }
+${host3}${layer} {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  background: url("data:image/svg+xml,${encodeURIComponent(TONEARM_SVG)}") center / 100% 100% no-repeat;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.4)) drop-shadow(2px 5px 6px rgba(0, 0, 0, 0.35));
+  transform-origin: 86% 14%;
+  rotate: -28deg;
+  transition: rotate 0.9s cubic-bezier(0.45, 0.05, 0.25, 1);
+}
+html.${PLAYING_CLASS} :is(${host3})${layer} {
+  rotate: 0deg;
+  animation: liquify-tonearm-ride 3.4s ease-in-out 0.9s infinite;
 }`;
   }
   function vinylCss(disc, art) {
@@ -4979,19 +6096,18 @@ ${disc} {
 }
 ${art} {
   border-radius: 50% !important;
-  /* Paused rather than stopped, so it holds its angle while the music does \u2014
-     the animation runs from the moment the element exists, only its play state
-     moves. */
   animation: liquify-vinyl-spin var(--liquify-vinyl-spin, 12s) linear infinite;
   animation-play-state: paused;
 }
-html.${PLAYING_CLASS} ${art} { animation-play-state: running; }
+/* Subject must name the art, or every element restyles. */
+html.${PLAYING_CLASS} :is(${art}) { animation-play-state: running; }
 ${discFurniture(disc)}`;
   }
   function buildCss() {
     const parts = [];
+    const tonearm = isVinylDetailOn("tonearm");
     if (isVinylOn("npv")) {
-      const slot = `${NPV_COVER_SLOT}:not(:has(#cs-track))`;
+      const slot = `${NPV_COVER_SLOT2}:not(.cs-host)`;
       parts.push(vinylCss(slot, `${slot} img`));
       parts.push(`
 #cs-track .cs-slot { border-radius: 50% !important; }
@@ -5002,24 +6118,27 @@ ${discFurniture(disc)}`;
 }
 html.${PLAYING_CLASS} #cs-track .cs-face { animation-play-state: running; }
 ${discFurniture("#cs-track .cs-face")}`);
+      if (tonearm) parts.push(tonearmCss(NPV_ARM_HOST));
     }
     if (isVinylOn("playbar")) {
-      const slot = `.Root__top-container ${PLAYBAR_COVER_SLOT}`;
+      const slot = `:root ${PLAYBAR_COVER_SLOT}`;
       parts.push(vinylCss(
-        `${slot} .ar_EqL2QE56qHRlOjjRL`,
-        `${slot} .ar_EqL2QE56qHRlOjjRL img`
+        `${slot} ${PLAYBAR_COVER_BUTTON}`,
+        `${slot} ${PLAYBAR_COVER_BUTTON} img`
       ));
       parts.push(`
 ${slot} {
   border-radius: 50% !important;
   background: transparent !important;
 }`);
+      if (tonearm) parts.push(`${slot} { overflow: visible !important; }`, tonearmCss(slot, "::before"));
     }
     if (isVinylOn("cinema")) {
       parts.push(vinylCss(
-        `${CINEMA_COVER} .uM9we09EwoxEy6yzw8aD`,
-        `${CINEMA_COVER} .uM9we09EwoxEy6yzw8aD img`
+        `${CINEMA_COVER} ${CINEMA_COVER_INNER}`,
+        `${CINEMA_COVER} ${CINEMA_COVER_INNER} img`
       ));
+      if (tonearm) parts.push(tonearmCss(`${CINEMA_COVER} ${CINEMA_ARM_HOST}`));
     }
     if (parts.length === 0) return "";
     const seconds = Math.max(1, readNum(VINYL_SPEED_KEY, VINYL_SPEED_DEFAULT));
@@ -5027,29 +6146,24 @@ ${slot} {
 ${parts.join("\n")}
 
 @keyframes liquify-vinyl-spin { to { transform: rotate(360deg); } }
+@keyframes liquify-tonearm-ride { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(0.7deg); } }
 
 @media (prefers-reduced-motion: reduce) {
-  html.${PLAYING_CLASS} :is([class*="cover-art"], ${NPV_COVER_SLOT} img, ${CINEMA_COVER} img, .ar_EqL2QE56qHRlOjjRL img, .cs-face) { animation: none !important; }
+  html.${PLAYING_CLASS} :is([class*="cover-art"], ${NPV_COVER_SLOT2} img, ${CINEMA_COVER} img, ${PLAYBAR_COVER_BUTTON} img, .cs-face) { animation: none !important; }
+  :is(${NPV_ARM_HOST}, ${CINEMA_ARM_HOST})::after,
+  ${PLAYBAR_COVER_SLOT}::before { animation: none !important; transition: none !important; }
 }`;
   }
-  function installPlayState() {
-    const win = window;
-    if (win[PLAY_STATE_KEY]) return;
-    win[PLAY_STATE_KEY] = true;
-    const sync = () => {
-      const playing = Boolean(win.Spicetify?.Player?.isPlaying?.());
-      document.documentElement.classList.toggle(PLAYING_CLASS, playing);
-    };
-    sync();
-    win.Spicetify?.Player?.addEventListener?.("onplaypause", sync);
-    setInterval(sync, 1e3);
-  }
   function applyCss() {
-    updateStyle(STYLE_ID3, buildCss());
+    updateStyle(STYLE_ID5, buildCss());
     refreshMiniPlayer();
   }
   function setVinyl(surface, mode) {
     localStorage.setItem(VINYL_SURFACES[surface].key, mode === "on" ? "on" : "off");
+    applyCss();
+  }
+  function setVinylDetail(detail, on) {
+    localStorage.setItem(VINYL_DETAILS[detail].key, on ? "on" : "off");
     applyCss();
   }
   function setVinylSpeed(seconds) {
@@ -5060,6 +6174,7 @@ ${parts.join("\n")}
     for (const surface of Object.keys(VINYL_SURFACES)) {
       localStorage.setItem(VINYL_SURFACES[surface].key, "off");
     }
+    for (const spec of Object.values(VINYL_DETAILS)) localStorage.setItem(spec.key, spec.fallback);
     localStorage.setItem(VINYL_SPEED_KEY, String(VINYL_SPEED_DEFAULT));
     applyCss();
   }
@@ -5069,8 +6184,7 @@ ${parts.join("\n")}
   }
 
   // src/settings/features/miniPlayer.ts
-  var STYLE_ID4 = "liquify-mini-player-style";
-  var PLAYING_CLASS2 = "liquify-playing";
+  var STYLE_ID6 = "liquify-mini-player-style";
   var INSTALLED_KEY = "liquifyMiniPlayerInstalled";
   var RADIUS = 20;
   var COVER_SELECTORS = [
@@ -5087,25 +6201,13 @@ ${parts.join("\n")}
     return `
 ${cover()} {
   border-radius: 50% !important;
-  /* Paused rather than stopped, so it holds its angle while the music does. */
   animation: liquify-vinyl-spin ${spin}s linear infinite;
   animation-play-state: paused;
 }
-${cover(`html.${PLAYING_CLASS2} `)} { animation-play-state: running; }
+${cover(`html.${PLAYING_CLASS} `)} { animation-play-state: running; }
 
-/* The grooves and the accent label are pseudo-elements, and <img> is a replaced
-   element that cannot have any \u2014 so they hang on the box that wraps the cover.
-   That box is left exactly as Spotify sizes and positions it. Giving it
-   position: relative blew the cover up to the picture's natural size and pushed
-   it past the panel, which says it is positioned already: it is its own anchor,
-   and the layers below need nothing added to reach it. */
 ${discFurniture(DISC)}
 
-/* Everywhere else the disc box *is* the square cover, so the furniture's
-   inset: 0 lands on a circle. Here the box is wider than the picture inside it,
-   which stretched the grooves into an ellipse across the panel. Squared off and
-   centred instead \u2014 on the two layers themselves, which are out of flow, so this
-   cannot resize the cover the way touching the box did. */
 ${DISC}::before,
 ${DISC}::after {
   inset: auto;
@@ -5129,20 +6231,24 @@ ${DISC}::after {
   function applyToWindow(win) {
     const doc = win.document;
     if (!doc?.head) return;
-    let style = doc.getElementById(STYLE_ID4);
+    let style = doc.getElementById(STYLE_ID6);
     if (!style) {
       style = doc.createElement("style");
-      style.id = STYLE_ID4;
+      style.id = STYLE_ID6;
       doc.head.appendChild(style);
     }
     const css = miniPlayerCss();
     if (style.textContent !== css) style.textContent = css;
-    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent-color").trim();
-    if (accent) doc.documentElement.style.setProperty("--accent-color", accent);
+    const root = getComputedStyle(document.documentElement);
+    for (const name of ["--liquify-accent", "--accent-color"]) {
+      const value = root.getPropertyValue(name).trim();
+      if (value) doc.documentElement.style.setProperty(name, value);
+    }
     doc.documentElement.classList.toggle(
-      PLAYING_CLASS2,
-      document.documentElement.classList.contains(PLAYING_CLASS2)
+      PLAYING_CLASS,
+      document.documentElement.classList.contains(PLAYING_CLASS)
     );
+    watchPlayPresses(doc);
   }
   function refreshMiniPlayer() {
     const win = pipWindow();
@@ -5157,6 +6263,9 @@ ${DISC}::after {
     const pip = anyWin.documentPictureInPicture;
     if (!pip?.addEventListener) return;
     anyWin[INSTALLED_KEY] = true;
+    onPlayStateChange((playing2) => {
+      pipWindow()?.document.documentElement.classList.toggle(PLAYING_CLASS, playing2);
+    });
     pip.addEventListener("enter", (event) => {
       const win = event.window ?? pipWindow();
       if (!win) return;
@@ -5175,12 +6284,12 @@ ${DISC}::after {
   // src/settings/features/lyricsTranslator.ts
   function installLyricsTranslator() {
     const STORAGE_KEY2 = "liquify-lyrics-mode";
-    const LYRIC_LINE = ".mzAT53py1LJkDA4izCjN";
-    const LYRIC_TEXT = ".C8vlCbXzAR7qEMsoQG1r";
-    const LYRIC_ACTIVE_CLASS = "N6tht_GLY5suoRAtaggy";
+    const LYRIC_LINE = ".J4_kkGYm5hjbZlztykxr";
+    const LYRIC_TEXT = ".Dn2b5rh5_6c7YvX5uyak";
+    const LYRIC_ACTIVE_CLASS = "lyrics-line--active";
     const CACHE = /* @__PURE__ */ new Map();
     const RESOLVED = /* @__PURE__ */ new Map();
-    const LANG = (Spicetify?.Platform?.Session?.locale || navigator.language || "en").split("-")[0];
+    const LANG = (host.Locale?.language || navigator.language || "en").split("-")[0];
     let mode = localStorage.getItem(STORAGE_KEY2) || "romanization";
     const getFlags = (m2) => {
       const showTranslation = m2 === "translation" || m2 === "both";
@@ -5278,7 +6387,7 @@ ${DISC}::after {
       const anyVisible = tEl && tEl.style.display !== "none" && !!tEl.innerText.trim() || rEl && rEl.style.display !== "none" && !!rEl.innerText.trim();
       container.style.display = anyVisible ? "block" : "none";
     };
-    let observer = null;
+    let observer4 = null;
     let processing = false;
     let rerunRequested = false;
     let scheduled = false;
@@ -5324,11 +6433,11 @@ ${DISC}::after {
           parent.appendChild(container);
         }
         const active = parent.classList.contains(LYRIC_ACTIVE_CLASS);
-        const color = active ? "var(--lyrics-color-active)" : "var(--lyrics-color-inactive)";
+        const color2 = active ? "var(--lyrics-color-active)" : "var(--lyrics-color-inactive)";
         const tEl = container.querySelector(".sp-lyric-translation-text");
         const rEl = container.querySelector(".sp-lyric-translation-roman");
-        if (tEl) tEl.style.color = color;
-        if (rEl) rEl.style.color = color;
+        if (tEl) tEl.style.color = color2;
+        if (rEl) rEl.style.color = color2;
         if (!showTranslation && !showRoman) {
           container.style.display = "none";
           continue;
@@ -5370,18 +6479,18 @@ ${DISC}::after {
         void processLyrics();
       });
     };
-    const start2 = () => {
-      if (observer) return;
-      observer = new MutationObserver(() => scheduleProcessLyrics());
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    const start3 = () => {
+      if (observer4) return;
+      observer4 = new MutationObserver(() => scheduleProcessLyrics());
+      observer4.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
       scheduleProcessLyrics();
     };
-    const stop = () => {
+    const stop2 = () => {
       try {
-        observer?.disconnect();
+        observer4?.disconnect();
       } catch {
       }
-      observer = null;
+      observer4 = null;
       processing = false;
       rerunRequested = false;
       scheduled = false;
@@ -5395,7 +6504,7 @@ ${DISC}::after {
         RESOLVED.clear();
       }
       localStorage.setItem(STORAGE_KEY2, next);
-      if (next === "off") stop();
+      if (next === "off") stop2();
       else {
         try {
           document.querySelectorAll(".sp-lyric-translation").forEach((el) => {
@@ -5404,535 +6513,16 @@ ${DISC}::after {
           });
         } catch {
         }
-        start2();
+        start3();
         scheduleProcessLyrics();
       }
     };
-    if (mode !== "off") start2();
+    if (mode !== "off") start3();
     window.addEventListener("liquifyLyricsModeChange", () => {
       const next = localStorage.getItem(STORAGE_KEY2) || "romanization";
       setMode(next);
     });
-    return { setMode, start: start2, stop, getMode: () => mode };
-  }
-
-  // src/settings/features/player.ts
-  var PLAYER_WIDTH_MODE_KEY = "liquify-player-width";
-  var PLAYER_CUSTOM_W_KEY = "liquify-player-custom-width";
-  var PLAYER_CUSTOM_H_KEY = "liquify-player-custom-height";
-  var PLAYER_RADIUS_KEY = "liquify-player-radius";
-  var DEFAULT_CUSTOM_WIDTH = 80;
-  var DEFAULT_CUSTOM_HEIGHT = 88;
-  var DEFAULT_RADIUS = 30;
-  var PLAYER_BAR = ".z0qdvwslOFVOAihShLIq";
-  var STYLE_ID5 = "liquify-player-style";
-  function getPlayerElement() {
-    return document.querySelector(PLAYER_BAR);
-  }
-  function applyPlayerCss() {
-    const mode = localStorage.getItem(PLAYER_WIDTH_MODE_KEY) || "theme";
-    const radius = parseInt(localStorage.getItem(PLAYER_RADIUS_KEY) || String(DEFAULT_RADIUS), 10);
-    let size;
-    if (mode === "default") {
-      size = "width: calc(100% + var(--panel-gap) * 2); margin: calc(var(--panel-gap) * -1);";
-    } else if (mode === "custom") {
-      const w2 = parseFloat(localStorage.getItem(PLAYER_CUSTOM_W_KEY) || String(DEFAULT_CUSTOM_WIDTH));
-      const h2 = parseInt(localStorage.getItem(PLAYER_CUSTOM_H_KEY) || String(DEFAULT_CUSTOM_HEIGHT), 10);
-      size = `width: ${Number.isFinite(w2) ? w2 : DEFAULT_CUSTOM_WIDTH}%; height: ${Number.isFinite(h2) ? h2 : DEFAULT_CUSTOM_HEIGHT}px; margin: 0 auto 5px;`;
-    } else {
-      size = "width: 65%; margin: 0 auto 5px;";
-    }
-    updateStyle(
-      STYLE_ID5,
-      `.Root__top-container ${PLAYER_BAR} { ${size} border-radius: ${Number.isFinite(radius) ? radius : DEFAULT_RADIUS}px; }`
-    );
-  }
-  function applyPlayerWidth(mode) {
-    localStorage.setItem(PLAYER_WIDTH_MODE_KEY, mode);
-    applyPlayerCss();
-  }
-  function applyPlayerRadius(px) {
-    localStorage.setItem(PLAYER_RADIUS_KEY, String(px));
-    applyPlayerCss();
-  }
-  function ensurePlayerApplied() {
-    applyPlayerCss();
-  }
-
-  // src/settings/features/nextSongCard.ts
-  var NSC_SHOW_KEY = "liquify-nsc-show";
-  var NSC_POSITION_KEY = "liquify-nsc-position";
-  var NSC_HEIGHT_KEY = "liquify-nsc-height";
-  var NSC_MAX_WIDTH_KEY = "liquify-nsc-max-width";
-  var NSC_GAP_KEY = "liquify-nsc-gap";
-  var NSC_COVER_SIZE_KEY = "liquify-nsc-cover-size";
-  var NSC_HPAD_KEY = "liquify-nsc-hpad";
-  var NSC_VPAD_KEY = "liquify-nsc-vpad";
-  var NSC_GAP_PLAYER_KEY = "liquify-nsc-gap-player";
-  var NSC_BORDER_RADIUS_KEY = "liquify-nsc-border-radius";
-  var NSC_COVER_BORDER_RADIUS_KEY = "liquify-nsc-cover-border-radius";
-  var NSC_DEFAULTS = {
-    show: "show",
-    position: "left",
-    height: 80,
-    maxWidth: 256,
-    gap: 10,
-    coverSize: 55,
-    hPad: 10,
-    vPad: 8,
-    gapToPlayer: 7,
-    borderRadius: 20,
-    coverBorderRadius: 13
-  };
-  function getNscValues() {
-    return {
-      show: readLS(NSC_SHOW_KEY, NSC_DEFAULTS.show),
-      position: readLS(NSC_POSITION_KEY, NSC_DEFAULTS.position),
-      height: readNum(NSC_HEIGHT_KEY, NSC_DEFAULTS.height),
-      maxWidth: readNum(NSC_MAX_WIDTH_KEY, NSC_DEFAULTS.maxWidth),
-      gap: readNum(NSC_GAP_KEY, NSC_DEFAULTS.gap),
-      coverSize: readNum(NSC_COVER_SIZE_KEY, NSC_DEFAULTS.coverSize),
-      hPad: readNum(NSC_HPAD_KEY, NSC_DEFAULTS.hPad),
-      vPad: readNum(NSC_VPAD_KEY, NSC_DEFAULTS.vPad),
-      gapToPlayer: readNum(NSC_GAP_PLAYER_KEY, NSC_DEFAULTS.gapToPlayer),
-      borderRadius: readNum(NSC_BORDER_RADIUS_KEY, NSC_DEFAULTS.borderRadius),
-      coverBorderRadius: readNum(NSC_COVER_BORDER_RADIUS_KEY, NSC_DEFAULTS.coverBorderRadius)
-    };
-  }
-  function applyNextSongCardStyle() {
-    const v2 = getNscValues();
-    if (v2.show === "hide") {
-      updateStyle("liquify-next-song-card-style", "#liquify-next-song-card { display: none !important; }");
-      return;
-    }
-    const css = `
-    #liquify-next-song-card {
-      --glass-filter: url(#glass-filter--r1-7);
-      position: fixed;
-      z-index: 999;
-      height: ${v2.height}px;
-      max-width: ${v2.maxWidth}px;
-      padding: ${v2.vPad}px ${v2.hPad}px;
-      display: flex;
-      align-items: center;
-      gap: ${v2.gap}px;
-      border-radius: ${v2.borderRadius}px;
-      background-color: transparent;
-      box-shadow: var(--liquify-shadow);
-      color: #fff;
-      pointer-events: auto;
-      overflow: hidden;
-      isolation: isolate;
-      transition: opacity 0.3s ease, transform 0.3s ease;
-      box-sizing: border-box;
-    }
-    #liquify-next-song-card.nsc-hidden {
-      opacity: 0;
-      transform: translateY(6px);
-      pointer-events: none;
-    }
-    #liquify-next-song-card.nsc-cinema-hidden {
-      opacity: 0;
-      pointer-events: none;
-      backdrop-filter: none !important;
-      -webkit-backdrop-filter: none !important;
-      box-shadow: none !important;
-    }
-    #liquify-next-song-card.nsc-watchfeed-hidden {
-      opacity: 0;
-      pointer-events: none;
-    }
-    #liquify-next-song-card .nsc-cover {
-      width: ${v2.coverSize}px;
-      height: ${v2.coverSize}px;
-      border-radius: ${v2.coverBorderRadius}px;
-      object-fit: cover;
-      flex-shrink: 0;
-      cursor: pointer;
-      transition: transform 0.2s ease;
-    }
-    #liquify-next-song-card .nsc-cover:hover {
-      transform: scale(1.08);
-    }
-    #liquify-next-song-card .nsc-info {
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      overflow: hidden;
-      min-width: 0;
-      gap: 1px;
-    }
-    /* ---- marquee scroll container ---- */
-    #liquify-next-song-card .nsc-marquee {
-      overflow: hidden;
-      white-space: nowrap;
-      position: relative;
-      line-height: 0.5;
-    }
-    #liquify-next-song-card .nsc-marquee.nsc-scrolling {
-      mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
-      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
-    }
-    #liquify-next-song-card .nsc-marquee-inner {
-      display: inline-block;
-      white-space: nowrap;
-    }
-    #liquify-next-song-card .nsc-marquee.nsc-scrolling .nsc-marquee-inner {
-      /* animation is set inline via JS for pixel-exact scroll distance */
-    }
-    #liquify-next-song-card .nsc-title-link,
-    #liquify-next-song-card .nsc-artist-link {
-      text-decoration: none;
-      color: inherit;
-      cursor: pointer;
-    }
-    #liquify-next-song-card .nsc-title-link:hover,
-    #liquify-next-song-card .nsc-artist-link:hover {
-      text-decoration: underline;
-    }
-    #liquify-next-song-card .nsc-title {
-      font-size: 12px;
-      font-weight: 600;
-      white-space: nowrap;
-      line-height: 1.3;
-      color: var(--text-base, #fff);
-    }
-    #liquify-next-song-card .nsc-artist {
-      font-size: 11px;
-      font-weight: 400;
-      opacity: 0.7;
-      white-space: nowrap;
-      line-height: 1.3;
-      color: var(--text-subdued, rgba(255,255,255,0.7));
-    }
-  `;
-    updateStyle("liquify-next-song-card-style", css);
-  }
-  function installNextSongCard() {
-    applyNextSongCardStyle();
-    let card = null;
-    let lastUri = "";
-    const PLAYABLE_URI = /^spotify:(track|episode|local):/;
-    function isPlayableEntry(track) {
-      const uri = track?.uri;
-      if (typeof uri !== "string" || !PLAYABLE_URI.test(uri)) return false;
-      return !!String(track?.metadata?.title || "").trim();
-    }
-    function getNextTrack() {
-      try {
-        const queue = Spicetify?.Queue?.nextTracks;
-        if (!queue || queue.length === 0) return null;
-        for (const entry of queue) {
-          const t = entry?.contextTrack || entry;
-          if (isPlayableEntry(t)) return t;
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    }
-    function extractImageUrl(track) {
-      try {
-        const meta = track.metadata || {};
-        if (meta.image_url) return meta.image_url;
-        if (meta.image_xlarge_url) return meta.image_xlarge_url;
-        if (meta.image_large_url) return meta.image_large_url;
-        if (meta.image_small_url) return meta.image_small_url;
-        const artUri = meta.artist_uri || "";
-        const albumImages = meta["image_url"] || "";
-        if (albumImages && albumImages.startsWith("spotify:image:")) {
-          const id = albumImages.replace("spotify:image:", "");
-          return `https://i.scdn.co/image/${id}`;
-        }
-      } catch {
-      }
-      return "";
-    }
-    function resolveSpotifyImage(url) {
-      if (!url) return "";
-      if (url.startsWith("spotify:image:")) {
-        const id = url.replace("spotify:image:", "");
-        return `https://i.scdn.co/image/${id}`;
-      }
-      return url;
-    }
-    function ensureCard() {
-      if (!card || !card.isConnected) {
-        card = document.createElement("div");
-        card.id = "liquify-next-song-card";
-        card.className = "nsc-hidden";
-        card.innerHTML = `
-        <img class="nsc-cover" src="" alt="" data-uri="" />
-        <div class="nsc-info">
-          <div class="nsc-marquee nsc-title-wrap">
-            <span class="nsc-marquee-inner"><a class="nsc-title nsc-title-link" href="#"></a></span>
-          </div>
-          <div class="nsc-marquee nsc-artist-wrap">
-            <span class="nsc-marquee-inner"><a class="nsc-artist nsc-artist-link" href="#"></a></span>
-          </div>
-        </div>
-      `;
-        card.addEventListener("click", (e) => {
-          const target = e.target;
-          if (target.classList.contains("nsc-cover")) {
-            e.preventDefault();
-            const uri2 = target.getAttribute("data-uri") || "";
-            if (uri2 && Spicetify?.Platform?.History?.push) {
-              const parts = uri2.split(":");
-              if (parts.length >= 3) {
-                const type = parts[1];
-                const id = parts.slice(2).join(":");
-                Spicetify.Platform.History.push(`/${type}/${id}`);
-              }
-            }
-            return;
-          }
-          const link = target.closest("a[data-uri]");
-          if (!link) return;
-          e.preventDefault();
-          const uri = link.getAttribute("data-uri") || "";
-          if (uri && Spicetify?.Platform?.History?.push) {
-            const parts = uri.split(":");
-            if (parts.length >= 3) {
-              const type = parts[1];
-              const id = parts.slice(2).join(":");
-              Spicetify.Platform.History.push(`/${type}/${id}`);
-            }
-          }
-        });
-        document.body.appendChild(card);
-      }
-      return card;
-    }
-    function setupMarquee(wrap) {
-      const inner = wrap.querySelector(".nsc-marquee-inner");
-      if (!inner) return;
-      const textEl = inner.firstElementChild;
-      if (!textEl) return;
-      wrap.classList.remove("nsc-scrolling");
-      if (inner._nscAnim) {
-        try {
-          inner._nscAnim.cancel();
-        } catch {
-        }
-        inner._nscAnim = null;
-      }
-      inner.style.transform = "";
-      while (inner.childElementCount > 1) inner.removeChild(inner.lastChild);
-      const origOverflow = wrap.style.overflow;
-      wrap.style.overflow = "visible";
-      const textWidth = inner.scrollWidth;
-      const containerWidth = wrap.offsetWidth;
-      wrap.style.overflow = origOverflow || "";
-      if (textWidth > containerWidth && containerWidth > 0) {
-        const gap = 48;
-        const clone = textEl.cloneNode(true);
-        clone.removeAttribute("data-uri");
-        clone.style.pointerEvents = "none";
-        clone.style.marginLeft = gap + "px";
-        inner.appendChild(clone);
-        const scrollDist = textWidth + gap;
-        const duration = Math.max(5e3, scrollDist / 20 * 1e3);
-        wrap.classList.add("nsc-scrolling");
-        const anim = inner.animate(
-          [
-            { transform: "translateX(0)" },
-            { transform: `translateX(-${scrollDist}px)` }
-          ],
-          {
-            duration,
-            iterations: Infinity,
-            easing: "linear"
-          }
-        );
-        inner._nscAnim = anim;
-      } else {
-        wrap.classList.remove("nsc-scrolling");
-      }
-    }
-    function repositionCard() {
-      if (!card || !card.isConnected) return;
-      const player = getPlayerElement();
-      if (!player) return;
-      const v2 = getNscValues();
-      const rect = player.getBoundingClientRect();
-      const cardHeight = card.offsetHeight || v2.height;
-      const top = `${rect.top - cardHeight - v2.gapToPlayer}px`;
-      const left = v2.position === "right" ? `${rect.right - (card.offsetWidth || v2.maxWidth)}px` : `${rect.left}px`;
-      if (card.style.top !== top) card.style.top = top;
-      if (card.style.left !== left) card.style.left = left;
-    }
-    function updateCard() {
-      const v2 = getNscValues();
-      if (v2.show === "hide") {
-        if (card) card.classList.toggle("nsc-hidden", true);
-        return;
-      }
-      const next = getNextTrack();
-      if (!next) {
-        if (card) card.classList.toggle("nsc-hidden", true);
-        lastUri = "";
-        return;
-      }
-      const uri = next.uri || "";
-      const meta = next.metadata || {};
-      const title = meta.title || "";
-      const albumUri = meta.album_uri || "";
-      const allArtists = [];
-      if (meta.artist_name) {
-        allArtists.push({ name: meta.artist_name, uri: meta.artist_uri || "" });
-      }
-      for (let i2 = 1; ; i2++) {
-        const name = meta[`artist_name:${i2}`];
-        if (!name) break;
-        allArtists.push({ name, uri: meta[`artist_uri:${i2}`] || "" });
-      }
-      const artistUri = allArtists[0]?.uri || "";
-      const imageRaw = meta.image_url || meta.image_xlarge_url || meta.image_large_url || meta.image_small_url || "";
-      const image = resolveSpotifyImage(imageRaw);
-      const el = ensureCard();
-      if (!el) return;
-      const coverEl = el.querySelector(".nsc-cover");
-      const titleLink = el.querySelector(".nsc-title-link");
-      const artistInner = el.querySelector(".nsc-artist-wrap .nsc-marquee-inner");
-      const titleWrap = el.querySelector(".nsc-title-wrap");
-      const artistWrap = el.querySelector(".nsc-artist-wrap");
-      if (coverEl) {
-        if (image) {
-          if (coverEl.getAttribute("src") !== image) coverEl.src = image;
-          if (coverEl.style.display) coverEl.style.display = "";
-        } else if (coverEl.style.display !== "none") {
-          coverEl.style.display = "none";
-        }
-        const dataUri = albumUri || uri;
-        if (dataUri && coverEl.getAttribute("data-uri") !== dataUri) coverEl.setAttribute("data-uri", dataUri);
-      }
-      if (uri !== lastUri) {
-        if (titleLink) {
-          titleLink.textContent = title;
-          if (uri) {
-            titleLink.setAttribute("data-uri", uri);
-          } else {
-            titleLink.removeAttribute("data-uri");
-          }
-        }
-        if (artistInner) {
-          artistInner.innerHTML = "";
-          const artistContainer = document.createElement("span");
-          artistContainer.className = "nsc-artist nsc-artist-container";
-          allArtists.forEach((a, idx) => {
-            if (idx > 0) {
-              const sep = document.createTextNode(", ");
-              artistContainer.appendChild(sep);
-            }
-            const link = document.createElement("a");
-            link.className = "nsc-artist nsc-artist-link";
-            link.textContent = a.name;
-            link.href = "#";
-            if (a.uri) link.setAttribute("data-uri", a.uri);
-            artistContainer.appendChild(link);
-          });
-          artistInner.appendChild(artistContainer);
-        }
-      }
-      el.classList.toggle("nsc-hidden", false);
-      repositionCard();
-      if (uri !== lastUri) {
-        lastUri = uri;
-        requestAnimationFrame(() => {
-          if (titleWrap) setupMarquee(titleWrap);
-          if (artistWrap) setupMarquee(artistWrap);
-        });
-      }
-    }
-    setInterval(() => {
-      try {
-        updateCard();
-      } catch {
-      }
-    }, 1e3);
-    window.addEventListener("resize", repositionCard);
-    document.addEventListener("scroll", repositionCard, true);
-    const observePlayer = async () => {
-      while (!getPlayerElement()) await sleep(300);
-      const player = getPlayerElement();
-      if (player) {
-        const ro = new ResizeObserver(repositionCard);
-        ro.observe(player);
-      }
-    };
-    observePlayer();
-    const waitForPlayer = async () => {
-      while (!Spicetify?.Player?.addEventListener) await sleep(300);
-      Spicetify.Player.addEventListener("songchange", () => {
-        setTimeout(updateCard, 300);
-      });
-      setTimeout(updateCard, 500);
-    };
-    waitForPlayer();
-    window.addEventListener("liquifyNscUpdate", () => {
-      applyNextSongCardStyle();
-      lastUri = "";
-      updateCard();
-    });
-    let cinemaObserver = null;
-    let lastCinemaEl = null;
-    const CINEMA_SEL = ".Gs2EwEu259e_Q_vcVyCx";
-    const CINEMA_CONTROLS_HIDDEN = "fQmiHA0AxpagJx4dPiuu";
-    function watchCinema() {
-      const el = document.querySelector(CINEMA_SEL);
-      if (el && el !== lastCinemaEl) {
-        lastCinemaEl = el;
-        if (cinemaObserver) cinemaObserver.disconnect();
-        const apply = () => {
-          if (!card) return;
-          card.classList.toggle(
-            "nsc-cinema-hidden",
-            el.classList.contains(CINEMA_CONTROLS_HIDDEN)
-          );
-        };
-        cinemaObserver = new MutationObserver(apply);
-        cinemaObserver.observe(el, { attributes: true, attributeFilter: ["class"] });
-        apply();
-      }
-      if (!el) {
-        lastCinemaEl = null;
-        if (cinemaObserver) {
-          cinemaObserver.disconnect();
-          cinemaObserver = null;
-        }
-        if (card) card.classList.toggle("nsc-cinema-hidden", false);
-      }
-    }
-    setInterval(watchCinema, 1e3);
-    let nscBarObserver = null;
-    let lastBarContainer = null;
-    function watchBarContainer() {
-      const el = document.querySelector(".kUPoamhLb3kO_sjj.wRMAmo4RKCAZpoBA");
-      if (el && el !== lastBarContainer) {
-        lastBarContainer = el;
-        if (nscBarObserver) nscBarObserver.disconnect();
-        nscBarObserver = new MutationObserver(() => {
-          if (!card) return;
-          const hidden = el.classList.contains("dwWT5Kw_H7IhSKjG");
-          card.style.display = hidden ? "none" : "";
-        });
-        nscBarObserver.observe(el, { attributes: true, attributeFilter: ["class"] });
-        if (card) {
-          const hidden = el.classList.contains("dwWT5Kw_H7IhSKjG");
-          card.style.display = hidden ? "none" : "";
-        }
-      }
-    }
-    setInterval(watchBarContainer, 1e3);
-    function watchFeed() {
-      if (!card) return;
-      card.classList.toggle(
-        "nsc-watchfeed-hidden",
-        !!document.querySelector('[data-testid="watch-feed-view"], .un3PUeMx_xrIybGTBlt_')
-      );
-    }
-    setInterval(watchFeed, 1e3);
+    return { setMode, start: start3, stop: stop2, getMode: () => mode };
   }
 
   // src/settings/features/nowPlayingViewCover.ts
@@ -5945,12 +6535,12 @@ ${DISC}::after {
     blur: 7
   };
   function installNowPlayingViewCover() {
-    const TITLE_ROW = ".UXUskWTgjA0qL7pcA3ZO";
-    const TITLE_BOX = ".cPCPoUfABWzF8MgTHeZv";
-    const COVER_SLOT = ".jCysP9BT72Y3IxfwU5gD";
-    const CANVAS_VIDEO = ".A6FK744wQHPY6B6S2V1R > video";
+    const TITLE_ROW = ".main-nowPlayingView-contextItemInfo";
+    const TITLE_BOX = ".main-trackInfo-name";
+    const COVER_SLOT = ".main-nowPlayingView-canvasContainer";
+    const CANVAS_VIDEO = ".main-nowPlayingView-canvasVisualEnhancement video";
     const COVER_CLASS = "liquify-npv-cover";
-    const STYLE_ID18 = "liquify-npv-cover-style";
+    const STYLE_ID20 = "liquify-npv-cover-style";
     function getMode() {
       return readLS(NPVC_MODE_KEY, NPVC_DEFAULTS.mode);
     }
@@ -5964,18 +6554,20 @@ ${DISC}::after {
       return hasMountedCanvasMedia(document.querySelector(CANVAS_CONTAINER_SEL));
     }
     function coverUrl() {
-      const meta = Spicetify?.Player?.data?.item?.metadata || {};
+      const meta = host.Player?.track?.metadata || {};
       const raw = meta.image_xlarge_url || meta.image_large_url || meta.image_url || meta.image_small_url || "";
       return raw.startsWith("spotify:image:") ? `https://i.scdn.co/image/${raw.slice(14)}` : raw;
     }
-    const LEAVE_MS = 220;
+    const LEAVE_MS = 320;
+    const ROOM_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
+    const ROOM_MS = 460;
     function removeCover() {
       const covers = document.querySelectorAll(`.${COVER_CLASS}:not(.is-leaving)`);
       if (covers.length === 0) return;
       covers.forEach((el) => el.classList.add("is-leaving"));
       setTimeout(() => {
         covers.forEach((el) => el.remove());
-        if (!document.querySelector(`.${COVER_CLASS}`)) updateStyle(STYLE_ID18, "");
+        if (!document.querySelector(`.${COVER_CLASS}`)) updateStyle(STYLE_ID20, "");
       }, LEAVE_MS);
     }
     function placeCover(parent, mode) {
@@ -6027,6 +6619,18 @@ ${DISC}::after {
 }
 @keyframes liquify-npv-cover-out {
   to { opacity: 0; transform: scale(0.85); }
+}
+@keyframes liquify-npv-cover-room-in {
+  from { width: 0; margin-right: 0; }
+}
+@keyframes liquify-npv-cover-room-out {
+  to { width: 0; margin-right: 0; }
+}
+@keyframes liquify-npv-cover-columns-in {
+  from { grid-template-columns: 0px minmax(0, 1fr); column-gap: 0px; }
+}
+@keyframes liquify-npv-cover-columns-out {
+  to { grid-template-columns: 0px minmax(0, 1fr); column-gap: 0px; }
 }`;
     function css(mode) {
       if (mode === "trackInfo") {
@@ -6036,11 +6640,15 @@ ${TITLE_BOX}:has(> .${COVER_CLASS}) {
   grid-template-columns: 56px minmax(0, 1fr);
   column-gap: 12px;
   align-items: center;
+  animation: liquify-npv-cover-columns-in ${ROOM_MS}ms ${ROOM_EASING} both;
+}
+${TITLE_BOX}:has(> .${COVER_CLASS}.is-leaving) {
+  animation: liquify-npv-cover-columns-out ${LEAVE_MS}ms ${ROOM_EASING} both;
 }
 ${TITLE_BOX} > .${COVER_CLASS} {
   grid-row: 1 / span 2;
-  width: 56px;
-  height: 56px;
+  width: 100%;
+  aspect-ratio: 1;
   border-radius: 10px;
 }
 ${TITLE_BOX}:has(> .${COVER_CLASS}) > :not(.${COVER_CLASS}) { grid-column: 2; }`;
@@ -6051,9 +6659,17 @@ ${TITLE_ROW} > .${COVER_CLASS} {
   flex: none;
   align-self: center;
   width: 70px;
-  height: 70px;
+  aspect-ratio: 1;
   margin-right: 12px;
   border-radius: 14px;
+  animation:
+    liquify-npv-cover-in 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both,
+    liquify-npv-cover-room-in ${ROOM_MS}ms ${ROOM_EASING} both;
+}
+${TITLE_ROW} > .${COVER_CLASS}.is-leaving {
+  animation:
+    liquify-npv-cover-out ${LEAVE_MS}ms ease-in both,
+    liquify-npv-cover-room-out ${LEAVE_MS}ms ${ROOM_EASING} both;
 }`;
       }
       return `${BASE_CSS}
@@ -6065,42 +6681,42 @@ ${COVER_SLOT} > .${COVER_CLASS} {
 }
 ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
     }
-    function apply() {
+    function apply2() {
       const mode = getMode();
       if (mode === "off") {
         removeCover();
         return;
       }
-      const canvas = isCanvasPlaying();
-      if (!canvas && (mode === "overCanvas" || !getShowAlways())) {
+      const canvas2 = isCanvasPlaying();
+      if (!canvas2 && (mode === "overCanvas" || !getShowAlways())) {
         removeCover();
         return;
       }
       const parent = mode === "trackInfo" ? document.querySelector(TITLE_BOX) : mode === "outsideTrackInfo" ? document.querySelector(TITLE_ROW) : document.querySelector(COVER_SLOT);
       placeCover(parent, mode);
-      updateStyle(STYLE_ID18, css(mode));
+      updateStyle(STYLE_ID20, css(mode));
     }
     (async () => {
-      while (!Spicetify?.Player?.addEventListener) await sleep(300);
-      Spicetify.Player.addEventListener("songchange", () => {
-        setTimeout(apply, 400);
-        setTimeout(apply, 1e3);
+      while (typeof host.Player?.on !== "function") await sleep(300);
+      host.Player.on("track", () => {
+        setTimeout(apply2, 400);
+        setTimeout(apply2, 1e3);
       });
     })();
-    setInterval(apply, 1500);
+    setInterval(apply2, 1500);
     window.addEventListener("liquifyNpvcUpdate", () => {
       removeCover();
-      setTimeout(apply, 100);
+      setTimeout(apply2, 100);
     });
-    apply();
+    apply2();
   }
 
   // src/settings/features/actionBarBox.ts
-  var STYLE_ID6 = "liquify-action-bar-box-style";
-  var ACTION_BAR = ".WUHV3yvmh_gdGie5wFp4";
+  var STYLE_ID7 = "liquify-action-bar-box-style";
+  var ACTION_BAR = ".main-actionBar-ActionBar";
   function updateActionBarBoxCss(show) {
     const css = show ? "" : `${ACTION_BAR} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
-    updateStyle(STYLE_ID6, css);
+    updateStyle(STYLE_ID7, css);
   }
   function applyActionBarBox(mode) {
     const m2 = mode === "show" ? "show" : "hide";
@@ -6138,18 +6754,18 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   }
 
   // src/settings/features/sidebarBlur.ts
-  var STYLE_ID7 = "liquify-sidebar-blur-style";
+  var STYLE_ID8 = "liquify-sidebar-blur-style";
   var SIDEBAR_BLUR_DEFAULT = 24;
   var SIDEBARS = {
     left: {
       key: "liquify-sidebar-blur-left",
       amountKey: "liquify-sidebar-blur-left-amount",
-      selector: ".bQsutxbyIOatthweRHfK"
+      selector: ".Root__nav-bar"
     },
     right: {
       key: "liquify-sidebar-blur-right",
       amountKey: "liquify-sidebar-blur-right-amount",
-      selector: ".D0qWErHdvHknfXqr6zOl"
+      selector: ".Root__right-sidebar"
     }
   };
   function isSidebarBlurOn(side) {
@@ -6170,7 +6786,7 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
 }`
       );
     }
-    updateStyle(STYLE_ID7, rules.join("\n\n"));
+    updateStyle(STYLE_ID8, rules.join("\n\n"));
   }
   function setSidebarBlur(side, mode) {
     localStorage.setItem(SIDEBARS[side].key, mode === "on" ? "on" : "off");
@@ -6195,7 +6811,7 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   var FONT_BODY_KEY = "liquify-font-body";
   var FONT_HEADING_KEY = "liquify-font-heading";
   var FONT_DEFAULT = "default";
-  var STYLE_ID8 = "liquify-fonts-style";
+  var STYLE_ID9 = "liquify-fonts-style";
   var FAMILY_LINK_ID = "liquify-font-families";
   var PREVIEW_LINK_ID = "liquify-font-previews";
   var FONT_CATEGORIES = [
@@ -6232,7 +6848,7 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
     "h5",
     "h6"
   ];
-  var HEADING_SELECTORS = HEADING_BASE.flatMap((s2) => [`body ${s2}`, `body ${s2} *`]).join(",\n");
+  var HEADING_SELECTORS = HEADING_BASE.flatMap((s2) => [`:root body ${s2}`, `:root body ${s2} *`]).join(",\n");
   function getFont(which) {
     return readLS(which === "body" ? FONT_BODY_KEY : FONT_HEADING_KEY, FONT_DEFAULT);
   }
@@ -6286,7 +6902,7 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   font-family: ${stack} !important;
 }`);
     }
-    updateStyle(STYLE_ID8, rules.join("\n\n"));
+    updateStyle(STYLE_ID9, rules.join("\n\n"));
   }
   function setFont(which, family) {
     localStorage.setItem(which === "body" ? FONT_BODY_KEY : FONT_HEADING_KEY, family);
@@ -6302,17 +6918,15 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   }
 
   // src/settings/features/localFilesCard.ts
-  var STYLE_ID9 = "liquify-local-files-style";
+  var STYLE_ID10 = "liquify-local-files-style";
   var LOCAL_FILES_TRANSPARENT_KEY = "liquify-local-files-transparent";
-  var LOCAL_FILES_CARD = ".Yfd3sCOSw_wfDQdq5eSy";
+  var LOCAL_FILES_CARD = ".b2LKgxzAnfpFyHOk0oHI";
   function applyCss4() {
     const on = readLS(LOCAL_FILES_TRANSPARENT_KEY, "off") === "on";
     updateStyle(
-      STYLE_ID9,
+      STYLE_ID10,
       on ? `${LOCAL_FILES_CARD} {
   background-color: transparent !important;
-  /* The fill was the only thing giving the entry an edge; the theme's rim takes
-     over that job once it's gone. */
   box-shadow: var(--liquify-shadow);
 }` : ""
     );
@@ -6326,12 +6940,12 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   }
 
   // src/settings/features/homeLayout.ts
-  var STYLE_ID10 = "liquify-home-layout-style";
+  var STYLE_ID11 = "liquify-home-layout-style";
   var HOME_LAYOUT_KEY = "liquify-home-layout";
-  var HOME_SECTIONS = ".mpXpsL8sGx7xHzYAb5X7, .QVX8Getzkg44Frgfu0wF, .YeMXHXUM5LesBemNwrlw";
+  var HOME_SECTIONS = ".main-gridContainer-homepageContent > section, .main-shelf-shelf";
   function updateHomeLayoutCss(on) {
-    const css = on ? `${HOME_SECTIONS} { padding: 16px; box-shadow: var(--liquify-shadow); border-radius: 20px; }.YeMXHXUM5LesBemNwrlw .X433eA5ps5SoaH2ccjn0 { --margin-start: 0px; --margin-end: 0px; }.QVX8Getzkg44Frgfu0wF .L5oPevXEAY1GuRJ9a1_j { margin-inline: 0; box-sizing: border-box; }` : `${HOME_SECTIONS} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
-    updateStyle(STYLE_ID10, css);
+    const css = on ? `:is(${HOME_SECTIONS}) { padding: 16px; margin-bottom: 16px; box-shadow: var(--liquify-shadow); border-radius: 20px; }:is(${HOME_SECTIONS}) .fVHaNay4k_iJKcWl05yj { --shelf-carousel-margin-start-mul: 0; --shelf-carousel-margin-end-mul: 0; }.contentSpacing > .main-gridContainer-gridContainer:has(+ .main-shelf-shelf) { margin-bottom: 16px; }` : `:is(${HOME_SECTIONS}) { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }`;
+    updateStyle(STYLE_ID11, css);
   }
   function applyHomeLayout(mode) {
     const m2 = mode === "on" ? "on" : "off";
@@ -6344,23 +6958,20 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   }
 
   // src/settings/features/compactPlayer.ts
-  var STYLE_ID11 = "liquify-compact-player-style";
+  var STYLE_ID12 = "liquify-compact-player-style";
   function updateCss(enabled) {
     const css = enabled ? [
       `${PLAYER_BAR} { height: 65px !important; border-radius: 20px !important; }`,
-      ".main-nowPlayingBar-nowPlayingBar { height: 50px !important; }",
+      ".main-nowPlayingBar-container, .main-nowPlayingBar-nowPlayingBar { height: 50px !important; }",
       ".main-nowPlayingBar-center { width: 60% !important; }",
       '[data-testid="player-controls"] { display: flex !important; flex-direction: row !important; align-items: center !important; gap: 0px !important; margin-left: 15px !important; }',
       ".player-controls__buttons { width: fit-content !important; margin-bottom: 0px !important; }",
       '[data-testid="player-controls"] .playback-bar { flex: 1 1 auto; min-width: 0; }',
-      // the third text line under title and artists ("Lossless" etc.) doesn't fit the compact bar
-      '[data-testid="now-playing-widget"] .uCxEsNf7zhuEo_XhzBel { display: none !important; }',
-      // A smaller cover to fit the 50px row. Not !important, so Comfy Cover
-      // Art's explicit size still wins when both are on.
-      `.Root__top-container ${PLAYBAR_COVER_SLOT} { width: 42px; height: 42px; }`,
-      `.Root__top-container ${PLAYBAR_COVER_SLOT} :is(div, button, img, video) { width: 100%; height: 100%; }`
+      ".FV996LGmIZq4CZB2pKlM { display: none !important; }",
+      `:root ${PLAYBAR_COVER_SLOT} { width: 42px; height: 42px; }`,
+      `:root ${PLAYBAR_COVER_SLOT} :is(div, button, img, video) { width: 100% !important; height: 100% !important; }`
     ].join("\n") : "";
-    updateStyle(STYLE_ID11, css);
+    updateStyle(STYLE_ID12, css);
   }
   function applyCompactPlayer(mode) {
     const m2 = mode === "on" ? "on" : "off";
@@ -6402,11 +7013,11 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   }
 
   // src/settings/features/playlistHeader.ts
-  var STYLE_ID12 = "liquify-playlist-header-style";
-  var HEADER = ".UbzV6GmaFXRSbQNfaAZL.ajHBc3IuiQpQkTmGSCcr";
+  var STYLE_ID13 = "liquify-playlist-header-style";
+  var HEADER = ".main-entityHeader-container";
   function updatePlaylistHeaderCss(show) {
     const css = show ? "" : `${HEADER} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
-    updateStyle(STYLE_ID12, css);
+    updateStyle(STYLE_ID13, css);
   }
   function applyPlaylistHeader(mode) {
     const m2 = mode === "show" ? "show" : "hide";
@@ -6420,7 +7031,7 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
 
   // src/settings/features/playerControlIcons.ts
   var PLAYER_ICONS_KEY = "liquify-player-icons";
-  var STYLE_ID13 = "liquify-player-control-icons-style";
+  var STYLE_ID14 = "liquify-player-control-icons-style";
   var ICON = "liquify-player-icon";
   var PLAYING = "is-playing";
   var SKIPPING = "is-skipping";
@@ -6430,8 +7041,9 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   var PLAY = control("playpause");
   var BACK = control("skip-back");
   var FORWARD = control("skip-forward");
-  var SHUFFLE = control("shuffle");
-  var REPEAT = control("repeat");
+  var PLAYBAR = ".main-nowPlayingBar-container";
+  var SHUFFLE = `${PLAYBAR} button[aria-label*="Shuffle"]`;
+  var REPEAT = `${PLAYBAR} ${control("repeat")}`;
   var TRANSPORT_BUTTONS = [PLAY, BACK, FORWARD];
   var TRANSPORT = TRANSPORT_BUTTONS.join(", ");
   var SKIPS = `${BACK}, ${FORWARD}`;
@@ -6459,14 +7071,14 @@ ${PLAY}:active [class*="button-primary__inner"] {
 }
 ${PLAY} [class*="button-primary__inner"]::after { display: none !important; }`;
   var ACTIVE_TINT = ".encore-internal-color-text-bright-accent";
-  var ACCENT_COLOR = "var(--spice-button-active, var(--spice-button, var(--accent-color, #1ed760)))";
-  function tintedControls(color) {
-    const targets = [SHUFFLE, `button[data-encore-id="buttonTertiary"][aria-label*="Shuffle"]`, REPEAT];
-    const scoped = (suffix, state = "") => targets.map((t) => t + state + suffix).join(", ");
+  var ACCENT_COLOR = "var(--liquify-accent, var(--accent-color, #1ed760))";
+  function tintedControls(color2) {
+    const targets = [SHUFFLE, REPEAT];
+    const scoped = (suffix, state2 = "") => targets.map((t) => t + state2 + suffix).join(", ");
     const off = (suffix) => scoped(suffix, `:not(${ACTIVE_TINT})`);
     const on = (suffix) => scoped(suffix, ACTIVE_TINT);
     return `${off("")}, ${off(" *")} {
-  color: ${color} !important;
+  color: ${color2} !important;
 }
 ${on("")}, ${on(" *")} {
   color: ${ACCENT_COLOR} !important;
@@ -6477,9 +7089,6 @@ ${scoped(" svg")}, ${scoped(" path")} {
   }
   function getPlayerControlIconCss() {
     return `
-/* Spotify's glyph keeps its box \u2014 the button sizes itself off it \u2014 and only
-   stops drawing. Ours floats centred on the button instead of replacing
-   anything inside it, so no Encore-internal element has to be found. */
 ${TRANSPORT} {
   position: relative !important;
   transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1) !important;
@@ -6501,27 +7110,18 @@ ${eachTransport(` svg:not(.${ICON})`)} { visibility: hidden !important; }
 
 ${BARE_PLAY_BUTTON}
 
-/* Bigger than the skips, not equal: the triangle fills far less of its viewBox
-   than the skip pair does, and play is the primary control. */
 ${PLAY} .${ICON} { --liquify-player-icon-size: 36px; }
 
-/* Play/pause \u2014 shape change, not an icon swap. */
 .${ICON}__a, .${ICON}__b { transition: d 0.46s cubic-bezier(0.32, 1.35, 0.46, 1); }
 .${ICON}__a { d: path("M9.4 6.6 L13.5 9.3 L13.5 14.7 L9.4 17.4 Z"); }
 .${ICON}__b { d: path("M13.5 9.3 L17.6 12 L17.6 12 L13.5 14.7 Z"); }
 .${ICON}.${PLAYING} .${ICON}__a { d: path("M7.8 6 L9.3 6 L9.3 18 L7.8 18 Z"); }
 .${ICON}.${PLAYING} .${ICON}__b { d: path("M14.7 6 L16.2 6 L16.2 18 L14.7 18 Z"); }
 
-/* Optical centring: a triangle carries its mass at the flat edge, so a
-   geometrically centred pair reads as shifted backwards. The nudge lives in
-   the mirrored group, so it applies to both directions. */
 .${ICON}__nudge { transform-box: view-box; transform-origin: 0 0; transform: translateX(1.1px); }
 .${ICON}__row { transform-box: view-box; transform-origin: 0 0; }
 .${ICON}__in { opacity: 0; }
 
-/* One press advances the row by exactly one position (9.6 units): the spare
-   triangle fades in, the leading one runs out of the viewBox. End state equals
-   start state, which is why dropping the class again is invisible. */
 .${SKIPPING} .${ICON}__row { animation: liquifySkipFlow 0.52s cubic-bezier(0.3, 1.75, 0.44, 1) both; }
 .${SKIPPING} .${ICON}__in { animation: liquifySkipIn 0.52s cubic-bezier(0.32, 0.72, 0.22, 1) both; }
 .${SKIPPING} .${ICON}__out { animation: liquifySkipOut 0.52s cubic-bezier(0.32, 0.72, 0.22, 1) both; }
@@ -6532,9 +7132,6 @@ ${PLAY} .${ICON} { --liquify-player-icon-size: 36px; }
 
 ${tintedControls("#fff")}
 
-/* Both are role=switch, so aria-checked carries the engaged state \u2014 repeat
-   reports "mixed" for repeat-one, hence the negated match rather than ="true".
-   The descendants come along for the same reason as above. */
 ${SHUFFLE}[aria-checked]:not([aria-checked="false"]),
 ${SHUFFLE}[aria-checked]:not([aria-checked="false"]) *,
 ${REPEAT}[aria-checked]:not([aria-checked="false"]),
@@ -6571,34 +7168,34 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
     return (localStorage.getItem(PLAYER_ICONS_KEY) || "on") === "on";
   }
   function removeIcons() {
-    document.querySelectorAll(`.${ICON}`).forEach((icon) => icon.remove());
+    document.querySelectorAll(`.${ICON}`).forEach((icon2) => icon2.remove());
   }
-  function ensureIcon(button, markup) {
-    let icon = button.querySelector(`.${ICON}`);
-    if (!icon) {
+  function ensureIcon(button2, markup) {
+    let icon2 = button2.querySelector(`.${ICON}`);
+    if (!icon2) {
       const holder = document.createElement("div");
       holder.innerHTML = markup;
-      icon = holder.firstElementChild;
-      button.appendChild(icon);
+      icon2 = holder.firstElementChild;
+      button2.appendChild(icon2);
     }
-    return icon;
+    return icon2;
   }
-  function isPlaying(button) {
-    const label = (button.getAttribute("aria-label") || "").toLowerCase();
-    return /paus/.test(label) || Boolean(window.Spicetify?.Player?.isPlaying?.());
+  function isPlaying(button2) {
+    const label2 = (button2.getAttribute("aria-label") || "").toLowerCase();
+    return /paus/.test(label2) || Boolean(host.Player?.isPlaying);
   }
-  var PRESS_GRACE_MS = 500;
+  var PRESS_GRACE_MS2 = 500;
   var RECONCILE_MS = 650;
-  function setPlayingState(icon, playing) {
-    const el = icon;
-    const pressedAt = Number(el.dataset.liquifyPressed || 0);
-    if (pressedAt) {
-      if (icon.classList.contains(PLAYING) !== playing && performance.now() - pressedAt < PRESS_GRACE_MS) {
+  function setPlayingState(icon2, playing2) {
+    const el = icon2;
+    const pressedAt2 = Number(el.dataset.liquifyPressed || 0);
+    if (pressedAt2) {
+      if (icon2.classList.contains(PLAYING) !== playing2 && performance.now() - pressedAt2 < PRESS_GRACE_MS2) {
         return;
       }
       delete el.dataset.liquifyPressed;
     }
-    icon.classList.toggle(PLAYING, playing);
+    icon2.classList.toggle(PLAYING, playing2);
   }
   function applyPlayerControlIcons() {
     if (!isPlayerControlIconsEnabled()) {
@@ -6606,10 +7203,10 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
       return;
     }
     for (const [selector, markup] of CONTROLS) {
-      const button = document.querySelector(selector);
-      if (!button) continue;
-      const icon = ensureIcon(button, markup);
-      if (selector === PLAY) setPlayingState(icon, isPlaying(button));
+      const button2 = document.querySelector(selector);
+      if (!button2) continue;
+      const icon2 = ensureIcon(button2, markup);
+      if (selector === PLAY) setPlayingState(icon2, isPlaying(button2));
     }
   }
   function installPressFeedback(win) {
@@ -6624,11 +7221,11 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
         playIcon.dataset.liquifyPressed = String(performance.now());
         window.setTimeout(applyPlayerControlIcons, RECONCILE_MS);
       }
-      const icon = target?.closest?.(SKIPS)?.querySelector(`.${ICON}`);
-      if (!icon) return;
-      icon.classList.remove(SKIPPING);
-      void icon.getBoundingClientRect();
-      icon.classList.add(SKIPPING);
+      const icon2 = target?.closest?.(SKIPS)?.querySelector(`.${ICON}`);
+      if (!icon2) return;
+      icon2.classList.remove(SKIPPING);
+      void icon2.getBoundingClientRect();
+      icon2.classList.add(SKIPPING);
     }, true);
     document.addEventListener("animationend", (event) => {
       if (event.animationName !== "liquifySkipFlow") return;
@@ -6640,16 +7237,16 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
     if (!isPlayerControlIconsEnabled()) {
       win[OBSERVER_KEY]?.disconnect?.();
       win[OBSERVER_KEY] = void 0;
-      updateStyle(STYLE_ID13, getPlayerControlIconsDisabledCss());
+      updateStyle(STYLE_ID14, getPlayerControlIconsDisabledCss());
       removeIcons();
       return;
     }
-    updateStyle(STYLE_ID13, getPlayerControlIconCss());
+    updateStyle(STYLE_ID14, getPlayerControlIconCss());
     applyPlayerControlIcons();
     installPressFeedback(win);
     if (win[OBSERVER_KEY]) return;
     let scheduled = false;
-    const observer = new MutationObserver(() => {
+    const observer4 = new MutationObserver(() => {
       if (scheduled) return;
       scheduled = true;
       requestAnimationFrame(() => {
@@ -6657,15 +7254,15 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
         applyPlayerControlIcons();
       });
     });
-    win[OBSERVER_KEY] = observer;
-    observer.observe(document.body, {
+    win[OBSERVER_KEY] = observer4;
+    observer4.observe(document.body, {
       attributes: true,
       attributeFilter: ["aria-label"],
       childList: true,
       subtree: true
     });
-    win.Spicetify?.Player?.addEventListener?.("onplaypause", applyPlayerControlIcons);
-    win.Spicetify?.Player?.addEventListener?.("songchange", applyPlayerControlIcons);
+    host.Player?.on?.("playpause", applyPlayerControlIcons);
+    host.Player?.on?.("track", applyPlayerControlIcons);
   }
   function setPlayerControlIcons(mode) {
     const m2 = mode === "on" ? "on" : "off";
@@ -6683,7 +7280,7 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
   function applyCss5(px) {
     updateStyle(
       "liquify-progress-bar-height",
-      isProgressBarCompat() ? "" : `.x-progressBar-progressBarBg, .x-progressBar-sliderArea { --progress-bar-height: ${px}px !important; height: ${px}px !important; }`
+      isProgressBarCompat() ? "" : `.progress-bar { --progress-bar-height: ${px}px !important; }`
     );
   }
   function setProgressBarHeight(px) {
@@ -6705,7 +7302,7 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
   function applyCss6(px) {
     updateStyle(
       "liquify-progress-bar-radius",
-      isProgressBarCompat() ? "" : `.x-progressBar-progressBarBg, .x-progressBar-sliderArea { border-radius: ${px}px !important; }`
+      isProgressBarCompat() ? "" : `.progress-bar { --progress-bar-radius: ${px}px !important; }`
     );
   }
   function setProgressBarRadius(px) {
@@ -6717,39 +7314,12 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
   }
 
   // src/settings/features/shareButtonTransition.ts
-  var SHARE_BTN_SEL = ".main-watchFeed-shareButtonHidden";
-  var TRANSITION = "opacity .3s ease-out, width .3s ease-out";
-  function applyShareButtonTransition() {
-    document.querySelectorAll(SHARE_BTN_SEL).forEach((btn) => {
-      if (btn.dataset.liquifyShareTransition === "1") return;
-      btn.dataset.liquifyShareTransition = "1";
-      btn.style.setProperty("transition", TRANSITION, "important");
-    });
-  }
+  var SHARE_BUTTON = ".main-watchFeed-shareButtonHidden";
   function installShareButtonTransition() {
-    const anyWin = window;
-    if (anyWin.liquifyShareBtnTransitionObserver) {
-      applyShareButtonTransition();
-      return;
-    }
-    applyShareButtonTransition();
-    let scheduled = false;
-    const schedule = () => {
-      if (scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => {
-        scheduled = false;
-        applyShareButtonTransition();
-      });
-    };
-    const observer = new MutationObserver(schedule);
-    anyWin.liquifyShareBtnTransitionObserver = observer;
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["class"]
-    });
+    updateStyle(
+      "liquify-share-button-transition",
+      `:root ${SHARE_BUTTON} { transition: opacity 0.3s ease-out, width 0.3s ease-out, transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1) !important; }`
+    );
   }
 
   // src/settings/features/themedLyrics.ts
@@ -6758,15 +7328,20 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
   var LYRICS_FONT_SIZE_DEFAULT = 130;
   var LYRICS_MARGIN_KEY = "liquify-lyrics-margin";
   var LYRICS_MARGIN_DEFAULT = 56;
-  var LINE = ".mzAT53py1LJkDA4izCjN";
-  var ACTIVE_LINE = `${LINE}.N6tht_GLY5suoRAtaggy`;
-  var EMPTY_LINE = ".jfIYxRHLjghbwr41cXDo";
-  var LINES_ROOT = ".sVA57fPPVPMNO7STKL7s";
+  var LINE = ".J4_kkGYm5hjbZlztykxr";
+  var ACTIVE_LINE = `${LINE}.SOT5gG00YqnGQ4uR7PwQ`;
+  var EMPTY_LINE = ".YtTJm1ld5AeUmuu75urR";
+  var LINES_ROOT = ".z5jGVvMKwt3RUCcmlwby";
   function applyCss7() {
     const themed = readLS(THEMED_LYRICS_KEY, "on") === "on";
     const size = readNum(LYRICS_FONT_SIZE_KEY, LYRICS_FONT_SIZE_DEFAULT);
     const margin = readNum(LYRICS_MARGIN_KEY, LYRICS_MARGIN_DEFAULT);
-    const css = themed ? `${ACTIVE_LINE} { font-size: ${size}%; }
+    const ease = "0.4s cubic-bezier(0.2, 0.8, 0.2, 1)";
+    const css = themed ? `:root ${ACTIVE_LINE} { font-size: ${size}%; }
+:root ${LINES_ROOT} ${ACTIVE_LINE} { transform-origin: center; animation: liquify-lyric-grow ${ease}; }
+:root ${LINES_ROOT} ${LINE}--past:has(+ ${ACTIVE_LINE}) { transform-origin: center; animation: liquify-lyric-shrink ${ease}; }
+@keyframes liquify-lyric-grow { from { transform: scale(${(100 / size).toFixed(3)}); } to { transform: none; } }
+@keyframes liquify-lyric-shrink { from { transform: scale(${(size / 100).toFixed(3)}); } to { transform: none; } }
 ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
     updateStyle("liquify-themed-lyrics", css);
   }
@@ -6786,67 +7361,130 @@ ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
     applyCss7();
   }
 
-  // src/settings/features/transparentControls.ts
-  function applyTransparentControls(width, height) {
-    const opacity = isUnixLikeOS() ? 0 : 1;
-    const css = `
-    .Root__top-container::after {
-      content: "";
-      position: fixed;
-      top: 0;
-      right: 0;
-      z-index: 999;
-      backdrop-filter: brightness(2.12);
-      width: ${width}px !important;
-      height: ${height}px !important;
-      pointer-events: none;
-      transition: all 0.25s ease;
-      opacity: ${opacity} !important;
+  // src/settings/features/lyricsCard.ts
+  var LYRICS_CARD_SHOW_KEY = "liquify-lyrics-card";
+  var LYRICS_CARD_HEIGHT_MODE_KEY = "liquify-lyrics-card-height-mode";
+  var LYRICS_CARD_HEIGHT_KEY = "liquify-lyrics-card-height";
+  var LYRICS_CARD_HEIGHT_DEFAULT = 440;
+  var LYRICS_CARD_HEIGHT_MIN = 150;
+  var LYRICS_CARD_HEIGHT_MAX = 1500;
+  var CARD = ".NknVk8hYvXI6ovbE8Zj0";
+  var SIZED = `${CARD}:is(.CpFjAokG41KaeqHTbLFe, .W7gM5Z3fQWOuQAPOitbc)`;
+  var EXPANDED = `${CARD}.W7gM5Z3fQWOuQAPOitbc`;
+  var FIT_VAR = "--liquify-lyrics-card-fit";
+  var BOTTOM_GAP = 16;
+  var fitTimer = 0;
+  var observer = null;
+  var watched = null;
+  function scrollerOf(el) {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowY;
+      if (overflow === "auto" || overflow === "scroll") return node;
     }
-    /* Hide the window-control overlay only while the cinema view (.Gs2Ew\u2026) has
-       its controls hidden (.fQmiH\u2026); normal cinema mode keeps them visible. */
-    .Root__top-container:has(.Gs2EwEu259e_Q_vcVyCx.fQmiHA0AxpagJx4dPiuu)::after {
-      opacity: 0 !important;
+    return null;
+  }
+  function measure() {
+    const card = document.querySelector(CARD);
+    const scroller = card && scrollerOf(card);
+    if (!card || !scroller) return;
+    const top = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const height = Math.max(LYRICS_CARD_HEIGHT_MIN, Math.floor(scroller.clientHeight - top - BOTTOM_GAP));
+    const value = `${height}px`;
+    if (document.documentElement.style.getPropertyValue(FIT_VAR) !== value) {
+      document.documentElement.style.setProperty(FIT_VAR, value);
     }
-    /* Fullscreen has no window buttons, so nothing needs reserving for them. */
-    html.liquify-fullscreen .Root__top-container::after {
-      opacity: 0 !important;
+    if (watched !== scroller) {
+      observer?.disconnect();
+      observer = new ResizeObserver(measure);
+      observer.observe(scroller);
+      if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+      watched = scroller;
     }
-  `;
-    updateStyle("liquify-transparent-controls", css);
-    localStorage.setItem("liquify-tc-width", String(width));
-    localStorage.setItem("liquify-tc-height", String(height));
   }
-  function ensureTransparentControlsApplied() {
-    const width = parseInt(localStorage.getItem("liquify-tc-width") || "135", 10);
-    const height = parseInt(localStorage.getItem("liquify-tc-height") || "64", 10);
-    applyTransparentControls(width, height);
+  function startFit() {
+    if (fitTimer) return;
+    fitTimer = window.setInterval(measure, 1e3);
+    window.addEventListener("resize", measure);
+    measure();
   }
-  function isFullscreen() {
-    if (document.fullscreenElement) return true;
-    const screenW = window.screen?.width ?? 0;
-    const screenH = window.screen?.height ?? 0;
-    if (!screenW || !screenH) return false;
-    return window.innerWidth >= screenW - 1 && window.innerHeight >= screenH - 1;
+  function stopFit() {
+    if (!fitTimer) return;
+    clearInterval(fitTimer);
+    fitTimer = 0;
+    window.removeEventListener("resize", measure);
+    observer?.disconnect();
+    observer = null;
+    watched = null;
+    document.documentElement.style.removeProperty(FIT_VAR);
   }
-  function installFullscreenWatcher() {
-    const anyWin = window;
-    if (anyWin.liquifyFullscreenWatcher) return;
-    anyWin.liquifyFullscreenWatcher = true;
-    const sync = () => {
-      document.documentElement.classList.toggle("liquify-fullscreen", isFullscreen());
-    };
-    sync();
-    window.addEventListener("resize", sync);
-    document.addEventListener("fullscreenchange", sync);
-    setInterval(sync, 1e3);
+  function getLyricsCardHeightMode() {
+    const mode = readLS(LYRICS_CARD_HEIGHT_MODE_KEY, "fit");
+    return mode === "custom" || mode === "default" ? mode : "fit";
+  }
+  function apply() {
+    const show = readLS(LYRICS_CARD_SHOW_KEY, "on") === "on";
+    const mode = getLyricsCardHeightMode();
+    let css = "";
+    if (!show) css = `${CARD} { display: none !important; }`;
+    else if (mode === "custom") css = `:root ${SIZED} { max-height: ${readNum(LYRICS_CARD_HEIGHT_KEY, LYRICS_CARD_HEIGHT_DEFAULT)}px; }`;
+    else if (mode === "fit") css = `:root ${EXPANDED} { max-height: var(${FIT_VAR}, ${LYRICS_CARD_HEIGHT_DEFAULT}px); }`;
+    updateStyle("liquify-lyrics-card", css);
+    if (show && mode === "fit") startFit();
+    else stopFit();
+  }
+  function setLyricsCardShown(on) {
+    localStorage.setItem(LYRICS_CARD_SHOW_KEY, on ? "on" : "off");
+    apply();
+  }
+  function setLyricsCardHeightMode(mode) {
+    localStorage.setItem(LYRICS_CARD_HEIGHT_MODE_KEY, mode);
+    apply();
+  }
+  function setLyricsCardHeight(px) {
+    localStorage.setItem(LYRICS_CARD_HEIGHT_KEY, String(px));
+    apply();
+  }
+  function ensureLyricsCardApplied() {
+    apply();
+  }
+
+  // src/settings/features/windowControls.ts
+  var VISIBLE_CLASS = "liquify-wc-visible";
+  var watched2 = null;
+  var observer2 = null;
+  function syncVisible() {
+    const controls = document.querySelector(".theme-window-controls");
+    if (controls !== watched2) {
+      observer2?.disconnect();
+      watched2 = controls;
+      if (controls) {
+        observer2 = new MutationObserver(syncVisible);
+        observer2.observe(controls, { attributes: true, attributeFilter: ["hidden"] });
+      }
+    }
+    const visible = !!controls && !controls.hidden;
+    document.documentElement.classList.toggle(VISIBLE_CLASS, visible);
+  }
+  function installWindowControlsWatch() {
+    syncVisible();
+    window.setInterval(syncVisible, 1e3);
+  }
+  var WINDOW_CONTROLS_KEY = "liquify-window-controls";
+  var WINDOWS_CLASS = "liquify-windows-controls";
+  function applyWindowControls(style) {
+    const windows = style === "windows";
+    localStorage.setItem(WINDOW_CONTROLS_KEY, windows ? "windows" : "macos");
+    document.documentElement.classList.toggle(WINDOWS_CLASS, windows);
+  }
+  function ensureWindowControlsApplied() {
+    applyWindowControls(readLS(WINDOW_CONTROLS_KEY, "macos"));
   }
 
   // src/settings/features/transparentPlayer.ts
-  var STYLE_ID14 = "liquify-transparent-player-style";
+  var STYLE_ID15 = "liquify-transparent-player-style";
   function updateTransparentPlayerCss(transparent) {
     const css = transparent ? `${PLAYER_BAR} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }` : "";
-    updateStyle(STYLE_ID14, css);
+    updateStyle(STYLE_ID15, css);
   }
   function applyTransparentPlayer(mode) {
     const m2 = mode === "on" ? "on" : "off";
@@ -6859,48 +7497,43 @@ ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
   }
 
   // src/settings/features/floatingPlayer.ts
-  var STYLE_ID15 = "liquify-floating-player-style";
+  var STYLE_ID16 = "liquify-floating-player-style";
   var FLOATING_PLAYER_KEY = "liquify-floating-player";
+  var PLAYBAR_BLUR_KEY = "liquify-playbar-blur";
+  var PLAYBAR_BLUR_DEFAULT = 5;
+  function readPlaybarBlur() {
+    const px = parseFloat(localStorage.getItem(PLAYBAR_BLUR_KEY) || "");
+    return Number.isFinite(px) ? px : PLAYBAR_BLUR_DEFAULT;
+  }
   function updateFloatingPlayerCss(on) {
+    const blur = readPlaybarBlur();
     const css = on ? [
-      // z-index: out of grid flow the bar's paint order would otherwise rest on
-      // DOM order alone, leaving it at the mercy of whatever main-view stacks
-      // over its strip. Pin it above the content it now floats on top of.
-      //
-      // Spotify's own token, not a number: its scale puts the cinema view at 5
-      // while its controls are showing (the variable is literally named
-      // "above everything except now playing bar"), the bar at 6, and the
-      // cinema view at 7 once the controls are hidden. A hard-coded 5 here tied
-      // with the first of those and lost the tie, which is why the floating bar
-      // vanished behind cinema and fullscreen. At 6 it sits above cinema with
-      // the controls up, and still lets cinema cover it once they are hidden —
-      // which is the point of that mode.
-      // Out of flow, the bar's grid row (sized auto) collapses, so the main view
-      // and both sidebars run down behind it.
       `${PLAYER_BAR} { position: absolute; bottom: 0px; justify-self: center; z-index: var(--now-playing-bar-grid-area-z-index, 6); }`,
-      // The scroll content of the library, the main view and the right sidebar,
-      // plus the settings and marketplace custom apps.
-      ".main-yourLibraryX-libraryRootlist,.main-view-container__scroll-node-child,.WosRx6NbfxOIFkdobeyk,.x-settings-container,.marketplace-footer { padding-bottom: 7rem !important; }",
-      // Version-agnostic: Encore's build hash moved from e-10451 to e-10810
-      // with the update, which left this one silently matching nothing.
+      ".main-yourLibraryX-libraryRootlist,.main-nowPlayingView-panel, .lltw8VcF9svT35P2uOsl,.main-gridContainer-home, .BNtmn81d3eXkOVoIhBmT, .PsxH0Uho1LFACNBHhc9c, .i_fdvtKhzSlX1Sc4uRy0, .Ro84BAdLqrkhwdX5peFX,.WR5GenzLiaISdAZBJZoa, .UqNCz3P4p0KhBvNFdz1F, .zG8zineD2JBh92fRQzHu, .Aq9kfRSAp_KH4hffk1Yh,.playlist-playlist-page, .ZjhrDEbHkmmRNmGPLWOC, .Ttlkf7PE8M7s5ra90hhC, .NH0t2tTyh4gSbg5Jd40w, .BzZwajlIOyQ0SRRQk2bJ,.Dve5RD3iNJDIvBcnJ32d, .QgKf3O0mK8oEeNcaWmPX, .sOWyTi28IuDGPSCtrKhl, .dSO3WdG6cLB10pQ2nsRG, .wODkGYX7Q1gSDugpf5X8,.fRJuF7ZL_aLKbJexazOg, .HP2J6H8QHoUJ2Jc3cVwH, .F958hIsvwIFGXpjm6RbA, .i9gi8mSlNfqNj7_rV1Cs,.I5gPGkX7nJaKDMRuOyf2, .i7gQgjcMoBOGtc8h2YQw, .i4VjcYlZSKbxJyHFVJVX, .qgYBvRxciF0JhRRXX4Ti, .o8Nh35dxI6IfcevKyV18,.GuxTAyuj827aK141jvgj, .tB4uv64JnYFSW5k2xV_g, .TmcwPGX6JMUJsYjiIytw,.wl4l8VReeS8XP9xdlDZA > div > .main-entityHeader-container ~ .contentSpacing:last-child { padding-bottom: 7rem !important; }",
+      ":root .Root__cinema-view.Root__cinema-view--controls-hidden { margin-bottom: calc(0px - var(--bottom-bar-height) - var(--panel-gap)); }",
       'span.encore-inverted-light-set[class*="button-primary__inner"][class*="legacy-button--medium"] { margin-bottom: 7rem !important; }'
-    ].join("\n") : "";
-    updateStyle(STYLE_ID15, css);
+    ].concat([`${PLAYER_BAR} { --liquify-playbar-blur: ${blur}px; }`]).join("\n") : "";
+    updateStyle(STYLE_ID16, css);
   }
   function applyFloatingPlayer(mode) {
     const m2 = mode === "on" ? "on" : "off";
     localStorage.setItem(FLOATING_PLAYER_KEY, m2);
     updateFloatingPlayerCss(m2 === "on");
   }
+  function setPlaybarBlur(px) {
+    if (px === null) localStorage.removeItem(PLAYBAR_BLUR_KEY);
+    else localStorage.setItem(PLAYBAR_BLUR_KEY, String(px));
+    applySavedFloatingPlayer();
+  }
   function applySavedFloatingPlayer() {
     updateFloatingPlayerCss((localStorage.getItem(FLOATING_PLAYER_KEY) || "off") === "on");
   }
 
   // src/settings/features/connectBar.ts
-  var STYLE_ID16 = "liquify-connect-bar-style";
+  var STYLE_ID17 = "liquify-connect-bar-style";
   var CONNECT_BAR_KEY = "liquify-connect-bar";
   function updateConnectBarCss(show) {
-    updateStyle(STYLE_ID16, show ? "" : ".main-connectBar-connectBar { display: none !important; }");
+    updateStyle(STYLE_ID17, show ? "" : ".main-connectBar-connectBar { display: none !important; }");
   }
   function applyConnectBar(mode) {
     const m2 = mode === "show" ? "show" : "hide";
@@ -6931,41 +7564,29 @@ ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
   }
 
   // src/settings/features/visualizers.ts
-  var STYLE_ID17 = "liquify-visualizer-style";
-  var PLAYLIST_EQ = "img.YQ0uPtmHEvHsS8MszwpG";
-  var HOME_EQ = "img.Paf_Idn_uHcJizNgwOAs";
-  var HOME_SHORTCUT = ".x0Tk9K1tu0sFwdD5iNF5";
+  var STYLE_ID18 = "liquify-visualizer-style";
+  var PLAYLIST_EQ = "img.fF97jAvlGYYHbI3_vPlV";
+  var HOME_EQ = "img.view-homeShortcutsGrid-equaliserImage";
+  var HOME_SHORTCUT = ".view-homeShortcutsGrid-shortcut";
+  var BAR_COLOR = "var(--liquify-accent, var(--accent-color, #1ed760))";
+  var player = () => host.Player;
   function ensureStyle2() {
-    if (document.getElementById(STYLE_ID17)) return;
+    if (document.getElementById(STYLE_ID18)) return;
     const style = document.createElement("style");
-    style.id = STYLE_ID17;
+    style.id = STYLE_ID18;
     style.textContent = `
-/* Centre-anchored bars scaled between their 4px floor and full height, each at
-   its own fixed tempo and offset (BAR_TIMINGS). This loop is the fallback for
-   tracks without an audio analysis. */
-@keyframes liquify-eq-bar {
-  from { transform: scaleY(var(--liquify-eq-low, 0.2)); }
-  to { transform: scaleY(1); }
+.liquify-eq-part {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  background: currentColor;
 }
-.custom-playing-bar,
-.home-visualizer-bar {
-  transform-origin: 50% 50%;
-  animation: liquify-eq-bar var(--liquify-eq-duration, 0.6s) ease-in-out var(--liquify-eq-delay, 0s) infinite alternate;
-}
-/* Live: a Web Animation built from the song's audio analysis drives each bar
-   (see LiveEq), so the CSS loop steps aside. */
-.${LIVE_CLASS} .custom-playing-bar,
-.${LIVE_CLASS} .home-visualizer-bar {
-  animation: none;
-}
-/* Wherever Spotify swaps its play/pause button in (hover, and a clicked row
-   keeping focus), the bars step aside for it, just as Spotify's image does. */
+.liquify-eq-part--middle { transform-origin: 50% 50%; }
 [role="row"]:hover [data-liquify-visualizer-wrapper],
 [role="row"]:focus-within [data-liquify-visualizer-wrapper],
 ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   display: none;
 }
-/* Spotify's own animated equaliser image stays in the row; ours takes its place. */
 [data-liquify-visualizer-wrapper] ~ ${PLAYLIST_EQ} {
   visibility: hidden;
 }`;
@@ -6981,12 +7602,29 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   var BAR_COUNT = BAR_TIMINGS.length;
   var BAR_WIDTH = 4;
   var BAR_PITCH = 6;
+  var BAR_RADIUS = BAR_WIDTH / 2;
   var BARS_WIDTH = BAR_PITCH * (BAR_COUNT - 1) + BAR_WIDTH;
-  var LIVE_CLASS = "liquify-eq-live";
-  var BAR_PITCHES = [[0, 1], [2, 3, 4], [5, 6], [7, 8, 9], [10, 11]];
-  var MIN_LEVEL = 0.18;
+  function pieceFrames(levels, fullH, offsets) {
+    const span = Math.max(1, fullH - 2 * BAR_RADIUS);
+    const middle = [];
+    const top = [];
+    const bottom = [];
+    levels.forEach((level, i2) => {
+      const height = Math.max(2 * BAR_RADIUS, level * fullH);
+      const reach = height / 2 - BAR_RADIUS;
+      const at = offsets ? { offset: offsets[i2] } : {};
+      middle.push({ transform: `scaleY(${((height - 2 * BAR_RADIUS) / span).toFixed(3)})`, ...at });
+      top.push({ transform: `translateY(${(-reach).toFixed(2)}px)`, ...at });
+      bottom.push({ transform: `translateY(${reach.toFixed(2)}px)`, ...at });
+    });
+    return [middle, top, bottom];
+  }
+  var FLOOR = 0.22;
+  var EXPAND = 1.5;
   var ATTACK = 30;
-  var RELEASE = 7;
+  var RELEASE = 9;
+  var AGC_DECAY = 0.62;
+  var AGC_FLOOR = 0.06;
   function lastStartingBefore(list, t) {
     let lo = 0, hi = list.length - 1;
     if (hi < 0 || list[0].start > t) return -1;
@@ -6997,128 +7635,234 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     }
     return lo;
   }
-  var SAMPLE_STEP = 0.05;
+  function spread(values, low = 0.05, high = 0.95) {
+    const sorted = [...values].sort((x, y2) => x - y2);
+    const at = (q2) => sorted[Math.min(sorted.length - 1, Math.floor(q2 * (sorted.length - 1)))] ?? 0;
+    const lo = at(low);
+    const hi = at(high);
+    return [lo, hi > lo ? hi : lo + 1];
+  }
+  var unit = (v2, [lo, hi]) => Math.min(1, Math.max(0, (v2 - lo) / (hi - lo)));
+  function pulse(list, t, decay) {
+    const i2 = lastStartingBefore(list, t);
+    if (i2 < 0) return 0;
+    return Math.exp(-(t - list[i2].start) / decay) * (0.5 + 0.5 * (list[i2].confidence ?? 0.5));
+  }
+  function loudnessAt(segments, i2, t) {
+    const s2 = segments[i2];
+    const peakAt = s2.start + s2.loudness_max_time;
+    if (t < peakAt) {
+      const f3 = s2.loudness_max_time > 0 ? (t - s2.start) / s2.loudness_max_time : 1;
+      return s2.loudness_start + (s2.loudness_max - s2.loudness_start) * f3;
+    }
+    const next = segments[i2 + 1];
+    const end = s2.start + s2.duration;
+    const to = next ? next.loudness_start : s2.loudness_max - 20;
+    const f2 = end > peakAt ? Math.min(1, (t - peakAt) / (end - peakAt)) : 1;
+    return s2.loudness_max + (to - s2.loudness_max) * f2;
+  }
+  function computeLevels(a, durationSec) {
+    const segments = a.segments;
+    const beats = a.beats ?? [];
+    const downbeats = a.bars ?? [];
+    const tatums = a.tatums ?? [];
+    const louds = segments.map((s2) => s2.loudness_max);
+    const hi = Math.max(...louds);
+    const loudRange = [Math.max(Math.min(...louds), hi - 30), hi];
+    const brightRange = spread(segments.map((s2) => s2.timbre?.[1] ?? 0));
+    const noiseRange = spread(segments.map((s2) => s2.timbre?.[2] ?? 0));
+    const attackRange = spread(segments.map((s2) => s2.timbre?.[3] ?? 0));
+    const steps = Math.max(1, Math.ceil(durationSec / SAMPLE_STEP));
+    const raw = Array.from({ length: BAR_COUNT }, () => []);
+    for (let n = 0; n <= steps; n++) {
+      const t = Math.min(durationSec, n * SAMPLE_STEP);
+      const i2 = lastStartingBefore(segments, t);
+      if (i2 < 0) {
+        raw.forEach((band) => band.push(0));
+        continue;
+      }
+      const s2 = segments[i2];
+      const loud = unit(loudnessAt(segments, i2, t), loudRange);
+      const bright = unit(s2.timbre?.[1] ?? 0, brightRange);
+      const noise = unit(s2.timbre?.[2] ?? 0, noiseRange);
+      const onset = Math.exp(-(t - s2.start) / 0.08) * unit(s2.timbre?.[3] ?? 0, attackRange);
+      const tonal = Math.max(0, ...s2.pitches);
+      const beat = pulse(beats, t, 0.11);
+      const downbeat = pulse(downbeats, t, 0.16);
+      const tatum = pulse(tatums, t, 0.06);
+      raw[0].push(loud * (0.5 + 0.5 * (1 - bright) + 0.45 * beat + 0.2 * downbeat));
+      raw[1].push(loud * (0.55 + 0.45 * tonal + 0.2 * beat));
+      raw[2].push(loud * (0.35 + 0.65 * tonal + 0.25 * onset));
+      raw[3].push(loud * (0.25 + 0.75 * bright + 0.4 * onset));
+      raw[4].push(loud * (0.1 + 0.55 * bright + 0.35 * noise + 0.45 * tatum));
+    }
+    const ranges = raw.map((band) => spread(band, 0.25, 0.97));
+    const decay = Math.pow(AGC_DECAY, SAMPLE_STEP);
+    const up = 1 - Math.exp(-ATTACK * SAMPLE_STEP);
+    const down = 1 - Math.exp(-RELEASE * SAMPLE_STEP);
+    const envelope = new Array(BAR_COUNT).fill(0);
+    const levels = raw.map(() => []);
+    const offsets = [];
+    let agc = AGC_FLOOR;
+    for (let n = 0; n <= steps; n++) {
+      const values = raw.map((band, k) => unit(band[n], ranges[k]));
+      agc = Math.max(agc * decay, ...values, AGC_FLOOR);
+      for (let k = 0; k < BAR_COUNT; k++) {
+        const target = Math.pow(Math.min(1, values[k] / agc), EXPAND);
+        envelope[k] += (target - envelope[k]) * (target > envelope[k] ? up : down);
+        levels[k].push(FLOOR + Math.min(1, Math.max(0, envelope[k])) * (1 - FLOOR));
+      }
+      offsets.push(Math.min(durationSec, n * SAMPLE_STEP) / durationSec);
+    }
+    return { levels, offsets };
+  }
+  var SAMPLE_STEP = 0.06;
   var RESYNC_MS = 1e3;
   var MAX_DRIFT_MS = 120;
   var LiveEq = /* @__PURE__ */ (() => {
     const wrappers = /* @__PURE__ */ new Set();
     const animations = /* @__PURE__ */ new Map();
-    let analysis = null;
     let analysisUri = "";
-    let loading = "";
-    let tracks = null;
+    let warmUri = "";
+    let loading2 = "";
+    let levels = null;
+    let offsets = [];
     let durationMs = 0;
+    let framesCache = /* @__PURE__ */ new Map();
+    let effects = /* @__PURE__ */ new Map();
     let resyncTimer = 0;
-    async function load(uri) {
+    async function load2(uri) {
       if (uri === analysisUri) {
         refresh();
         return;
       }
-      if (uri === loading) return;
-      analysis = null;
+      if (uri === loading2) return;
       analysisUri = "";
-      tracks = null;
+      levels = null;
+      framesCache = /* @__PURE__ */ new Map();
+      effects = /* @__PURE__ */ new Map();
       if (!uri.startsWith("spotify:track:")) {
         refresh();
         return;
       }
-      loading = uri;
+      loading2 = uri;
+      let ready = false;
       try {
-        const id = uri.split(":")[2];
-        const a = await Spicetify.CosmosAsync.get(`https://spclient.wg.spotify.com/audio-attributes/v1/audio-analysis/${id}?format=json`);
-        if (loading !== uri) return;
+        const a = await host.Audio.analysis(uri);
+        if (loading2 !== uri) return;
         if (a?.segments?.length) {
-          const louds = a.segments.map((s2) => s2.loudness_max);
-          const hi = Math.max(...louds);
-          const lo = Math.max(Math.min(...louds), hi - 30);
-          analysis = { segments: a.segments, beats: a.beats ?? [], lo, hi };
-          analysisUri = uri;
           const last = a.segments[a.segments.length - 1];
-          buildTracks(analysis, a.track?.duration ?? last.start + last.duration);
+          const durationSec = a.track?.duration ?? last.start + last.duration;
+          ({ levels, offsets } = computeLevels(a, durationSec));
+          durationMs = durationSec * 1e3;
+          analysisUri = uri;
+          ready = true;
         }
-      } catch (e) {
-        console.warn("[Liquify] audio analysis unavailable", e);
+      } catch {
       } finally {
-        if (loading === uri) loading = "";
-        refresh();
+        if (loading2 === uri) loading2 = "";
       }
+      if (ready) prewarm(uri, refresh);
+      else refresh();
     }
-    function buildTracks(a, durationSec) {
-      const levels = new Array(BAR_COUNT).fill(MIN_LEVEL);
-      const frames = levels.map(() => []);
-      const steps = Math.max(1, Math.ceil(durationSec / SAMPLE_STEP));
-      for (let n = 0; n <= steps; n++) {
-        const t = Math.min(durationSec, n * SAMPLE_STEP);
-        const goal = targets(a, t);
-        for (let k = 0; k < BAR_COUNT; k++) {
-          const rate = goal[k] > levels[k] ? ATTACK : RELEASE;
-          levels[k] += (goal[k] - levels[k]) * Math.min(1, rate * SAMPLE_STEP);
-          frames[k].push({ transform: `scaleY(${levels[k].toFixed(3)})`, offset: t / durationSec });
-        }
+    function liveFrames(k, fullH) {
+      const key = `${k}|${fullH}`;
+      let frames = framesCache.get(key);
+      if (!frames) {
+        frames = pieceFrames(levels[k], fullH, offsets);
+        framesCache.set(key, frames);
       }
-      tracks = frames;
-      durationMs = durationSec * 1e3;
+      return frames;
     }
-    function loudnessAt(a, i2, t) {
-      const s2 = a.segments[i2];
-      const peakAt = s2.start + s2.loudness_max_time;
-      if (t < peakAt) {
-        const f3 = s2.loudness_max_time > 0 ? (t - s2.start) / s2.loudness_max_time : 1;
-        return s2.loudness_start + (s2.loudness_max - s2.loudness_start) * f3;
+    function liveEffect(k, fullH, part) {
+      const key = `${k}|${fullH}|${part}`;
+      let effect = effects.get(key);
+      if (!effect) {
+        effect = new KeyframeEffect(null, liveFrames(k, fullH)[part], { duration: durationMs, fill: "both" });
+        effects.set(key, effect);
       }
-      const next = a.segments[i2 + 1];
-      const end = s2.start + s2.duration;
-      const to = next ? next.loudness_start : s2.loudness_max - 20;
-      const f2 = end > peakAt ? Math.min(1, (t - peakAt) / (end - peakAt)) : 1;
-      return s2.loudness_max + (to - s2.loudness_max) * f2;
+      return effect;
     }
-    function targets(a, t) {
-      const i2 = lastStartingBefore(a.segments, t);
-      if (i2 < 0) return BAR_PITCHES.map(() => MIN_LEVEL);
-      const s2 = a.segments[i2];
-      const db = loudnessAt(a, i2, t);
-      const loud = Math.min(1, Math.max(0, (db - a.lo) / (a.hi - a.lo)));
-      const b2 = lastStartingBefore(a.beats, t);
-      const kick = b2 >= 0 ? Math.exp(-(t - a.beats[b2].start) / 0.12) * (a.beats[b2].confidence ?? 0.5) : 0;
-      return BAR_PITCHES.map((group) => {
-        const pitch = Math.max(...group.map((k) => s2.pitches[k] ?? 0));
-        const v2 = loud * (0.35 + 0.65 * pitch) + kick * 0.25;
-        return MIN_LEVEL + (1 - MIN_LEVEL) * Math.min(1, v2);
-      });
+    function liveHeights() {
+      const out = /* @__PURE__ */ new Set();
+      for (const w2 of wrappers) {
+        if (!w2.isConnected) continue;
+        for (const bar of Array.from(w2.children)) out.add(Number(bar.dataset.fullH) || 16);
+      }
+      return out;
+    }
+    function prewarm(uri, done) {
+      const todo = [];
+      for (const fullH of liveHeights()) for (let k = 0; k < BAR_COUNT; k++) for (let part = 0; part < 3; part++) todo.push([k, fullH, part]);
+      const step = (deadline) => {
+        if (analysisUri !== uri) return;
+        do {
+          const next = todo.shift();
+          if (!next) {
+            warmUri = uri;
+            done();
+            return;
+          }
+          liveEffect(...next);
+        } while (deadline.timeRemaining() > 6);
+        requestIdleCallback(step, { timeout: 300 });
+      };
+      requestIdleCallback(step, { timeout: 300 });
     }
     function cancel(w2) {
-      animations.get(w2)?.forEach((anim) => anim.cancel());
+      animations.get(w2)?.anims.forEach((anim) => anim.cancel());
       animations.delete(w2);
     }
+    function animate(w2, live) {
+      if (animations.get(w2)?.live === live) return;
+      cancel(w2);
+      const anims = [];
+      Array.from(w2.children).slice(0, BAR_COUNT).forEach((bar, k) => {
+        const fullH = Number(bar.dataset.fullH) || 16;
+        const pieces = Array.from(bar.children);
+        if (live) {
+          pieces.forEach((piece, i2) => {
+            const effect = new KeyframeEffect(liveEffect(k, fullH, i2));
+            effect.target = piece;
+            const anim = new Animation(effect, document.timeline);
+            anim.play();
+            anims.push(anim);
+          });
+        } else {
+          const frames = pieceFrames([2 * BAR_RADIUS / fullH, 1], fullH);
+          const timing = BAR_TIMINGS[k];
+          pieces.forEach((piece, i2) => anims.push(piece.animate(frames[i2], {
+            duration: timing.duration * 1e3,
+            delay: timing.delay * 1e3,
+            iterations: Infinity,
+            direction: "alternate",
+            easing: "ease-in-out"
+          })));
+        }
+      });
+      animations.set(w2, { live, anims });
+    }
     function sync() {
-      const pos = Math.min(durationMs, Math.max(0, Spicetify.Player.getProgress()));
-      const playing = Spicetify.Player.isPlaying();
-      for (const anims of animations.values()) {
+      const pos = Math.min(durationMs, Math.max(0, player()?.position ?? 0));
+      const playing2 = !!player()?.isPlaying;
+      for (const { live, anims } of animations.values()) {
+        if (!live) continue;
         for (const anim of anims) {
           if (Math.abs(Number(anim.currentTime ?? 0) - pos) > MAX_DRIFT_MS) anim.currentTime = pos;
-          if (playing && anim.playState !== "running") anim.play();
-          else if (!playing && anim.playState === "running") anim.pause();
+          if (playing2 && anim.playState !== "running") anim.play();
+          else if (!playing2 && anim.playState === "running") anim.pause();
         }
       }
     }
     function refresh() {
-      const live = !!tracks && analysisUri === Spicetify.Player.data?.item?.uri;
+      const live = !!levels && warmUri === analysisUri && analysisUri === player()?.track?.uri;
       for (const w2 of [...wrappers]) {
         if (!w2.isConnected) {
           wrappers.delete(w2);
           cancel(w2);
           continue;
         }
-        if (!live) {
-          cancel(w2);
-          w2.classList.remove(LIVE_CLASS);
-          continue;
-        }
-        if (!animations.has(w2)) {
-          const bars = Array.from(w2.children).slice(0, BAR_COUNT);
-          animations.set(w2, bars.map((bar, k) => bar.animate(tracks[k], { duration: durationMs, fill: "both" })));
-        }
-        w2.classList.add(LIVE_CLASS);
+        animate(w2, live);
       }
       if (live && animations.size) sync();
       const wanted = live && wrappers.size > 0;
@@ -7143,10 +7887,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       install() {
         const loadCurrent = () => {
           for (const w2 of wrappers) cancel(w2);
-          void load(Spicetify.Player.data?.item?.uri ?? "");
+          void load2(player()?.track?.uri ?? "");
         };
-        Spicetify.Player.addEventListener("songchange", loadCurrent);
-        Spicetify.Player.addEventListener("onplaypause", refresh);
+        player().on("track", loadCurrent);
+        player().on("playpause", refresh);
         loadCurrent();
       },
       add(wrapper) {
@@ -7169,17 +7913,27 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     bar.style.width = BAR_WIDTH + "px";
     bar.style.height = fullH + "px";
     bar.style.top = rectHeight / 2 - fullH / 2 + "px";
-    bar.style.borderRadius = BAR_WIDTH / 2 + "px";
-    bar.style.background = "currentColor";
-    const timing = BAR_TIMINGS[index];
-    bar.style.setProperty("--liquify-eq-duration", `${timing.duration}s`);
-    bar.style.setProperty("--liquify-eq-delay", `${timing.delay}s`);
-    bar.style.setProperty("--liquify-eq-low", String(Math.min(1, 4 / fullH)));
+    bar.dataset.fullH = String(fullH);
+    const centre = fullH / 2;
+    const piece = (kind, top, height, radius) => {
+      const el = document.createElement("span");
+      el.className = `liquify-eq-part liquify-eq-part--${kind}`;
+      el.style.top = top + "px";
+      el.style.height = height + "px";
+      el.style.borderRadius = radius;
+      return el;
+    };
+    const r = BAR_RADIUS;
+    bar.append(
+      piece("middle", r, fullH - 2 * r, "0"),
+      piece("top", centre - r, r + 1, `${r}px ${r}px 0 0`),
+      piece("bottom", centre - 1, r + 1, `0 0 ${r}px ${r}px`)
+    );
     return bar;
   }
   function installPlaylistIndicatorVisualizer() {
     (async function() {
-      while (!Spicetify?.Player || !Spicetify?.Player?.data) await sleep(300);
+      while (!player()?.on) await sleep(300);
       ensureStyle2();
       ensureLiveEq();
       let lastSvg = null;
@@ -7208,9 +7962,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         wrapper.style.height = rectHeight + "px";
         wrapper.style.overflow = "hidden";
         wrapper.style.pointerEvents = "none";
-        wrapper.style.color = "var(--spice-button-active, var(--spice-button, var(--spice-text, #1ed760)))";
+        wrapper.style.color = BAR_COLOR;
         wrapper.dataset.liquifyVisualizerWrapper = "1";
-        const fullH = Math.max(8, rectHeight * 0.8);
+        const fullH = Math.round(Math.max(8, rectHeight * 0.8));
         for (let i2 = 0; i2 < BAR_COUNT; i2++) wrapper.appendChild(createBar("custom-playing-bar", i2, fullH, rectHeight));
         parent.insertBefore(wrapper, indicator);
         lastSvg = wrapper;
@@ -7223,7 +7977,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           removeBars();
           return false;
         }
-        const isPlaying2 = Spicetify.Player.isPlaying();
+        const isPlaying2 = !!player()?.isPlaying;
         if (!isPlaying2) {
           removeBars();
           return true;
@@ -7231,7 +7985,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         if (indicator !== lastIndicator || !lastSvg?.isConnected) createBars(indicator);
         return true;
       }
-      Spicetify.Player.addEventListener("songchange", () => {
+      player().on("track", () => {
         removeBars();
         void updateIndicator();
       });
@@ -7239,10 +7993,11 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     })();
   }
   function installHomeScreenVisualizer() {
-    (function() {
+    (async function() {
+      while (!player()?.on) await sleep(300);
       ensureStyle2();
       const homeSvgs = /* @__PURE__ */ new Map();
-      let wasPlaying = false;
+      let wasPlaying = !!player()?.isPlaying;
       function createHomeVisualizer(img) {
         if (homeSvgs.has(img)) return;
         const parent = img.parentNode;
@@ -7257,10 +8012,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         wrapper.style.height = imgHeight + "px";
         wrapper.style.overflow = "hidden";
         wrapper.style.pointerEvents = "none";
-        wrapper.style.color = "var(--spice-button-active, var(--spice-button, var(--spice-text, #1ed760)))";
+        wrapper.style.color = BAR_COLOR;
         wrapper.style.flex = "0 0 auto";
         wrapper.dataset.liquifyHomeVisualizer = "1";
-        const fullH = Math.max(8, imgHeight * 0.8);
+        const fullH = Math.round(Math.max(8, imgHeight * 0.8));
         for (let i2 = 0; i2 < BAR_COUNT; i2++) wrapper.appendChild(createBar("home-visualizer-bar", i2, fullH, imgHeight));
         parent.insertBefore(wrapper, img);
         img.style.visibility = "hidden";
@@ -7292,8 +8047,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       });
       homeObserver.observe(document.body, { childList: true, subtree: true });
       updateHomeScreenVisualizer();
-      Spicetify.Player.addEventListener("onplaypause", () => {
-        const isPlaying2 = Spicetify.Player.isPlaying();
+      player().on("playpause", () => {
+        const isPlaying2 = !!player()?.isPlaying;
         if (wasPlaying && !isPlaying2) {
           for (const [, data] of homeSvgs.entries()) {
             try {
@@ -7311,13 +8066,358 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     })();
   }
 
+  // src/settings/features/audioPulse.ts
+  var player2 = () => host.Player;
+  var songListeners = /* @__PURE__ */ new Set();
+  var playListeners = /* @__PURE__ */ new Set();
+  var installed2 = false;
+  var song = null;
+  var loading = "";
+  var resync = 0;
+  function playback() {
+    const p2 = player2();
+    return { uri: p2?.track?.uri ?? "", pos: Math.max(0, p2?.position ?? 0), at: Date.now(), playing: !!p2?.isPlaying };
+  }
+  function emitPlay() {
+    const now = playback();
+    for (const fn of playListeners) fn(now);
+  }
+  async function load(uri) {
+    if (song?.uri === uri || loading === uri) return;
+    song = null;
+    for (const fn of songListeners) fn(null);
+    if (!uri.startsWith("spotify:track:")) return;
+    loading = uri;
+    try {
+      const a = await host.Audio.analysis(uri);
+      if (loading !== uri || !a?.segments?.length) return;
+      const segs = a.segments;
+      const end = segs[segs.length - 1];
+      const duration = a.track?.duration ?? end.start + end.duration;
+      const { levels } = computeLevels(a, duration);
+      const segPitches = new Float32Array(segs.length * 12);
+      segs.forEach((s2, i2) => s2.pitches?.forEach((v2, k) => {
+        segPitches[i2 * 12 + k] = v2;
+      }));
+      song = {
+        uri,
+        duration,
+        step: SAMPLE_STEP,
+        bands: levels.map((band) => Float32Array.from(band, (v2) => Math.max(0, (v2 - FLOOR) / (1 - FLOOR)))),
+        segStarts: Float32Array.from(segs, (s2) => s2.start),
+        segPitches
+      };
+    } catch {
+    } finally {
+      if (loading === uri) loading = "";
+    }
+    for (const fn of songListeners) fn(song);
+    emitPlay();
+  }
+  function install() {
+    if (installed2) return;
+    installed2 = true;
+    const p2 = player2();
+    p2?.on?.("track", () => {
+      void load(player2()?.track?.uri ?? "");
+      emitPlay();
+    });
+    p2?.on?.("playpause", emitPlay);
+    p2?.on?.("state", emitPlay);
+    void load(p2?.track?.uri ?? "");
+  }
+  function updateResync() {
+    const wanted = playListeners.size > 0;
+    if (wanted && !resync) resync = window.setInterval(emitPlay, 1e3);
+    if (!wanted && resync) {
+      clearInterval(resync);
+      resync = 0;
+    }
+  }
+  function watchSong(fn) {
+    install();
+    songListeners.add(fn);
+    fn(song);
+    return () => songListeners.delete(fn);
+  }
+  function watchPlayback(fn) {
+    install();
+    playListeners.add(fn);
+    updateResync();
+    fn(playback());
+    return () => {
+      playListeners.delete(fn);
+      updateResync();
+    };
+  }
+
+  // src/settings/features/playbarWorker.ts
+  var PLAYBAR_WORKER = `
+const BAR_WIDTH = 5;
+const BAR_GAP = 3;
+const MIN_BAR = 3;
+const ATTACK = 0.035;
+const RELEASE = 0.14;
+const raf = self.requestAnimationFrame ? (fn) => self.requestAnimationFrame(fn) : (fn) => setTimeout(() => fn(performance.now()), 16);
+
+let canvas = null;
+let ctx = null;
+let width = 0;
+let height = 40;
+let dpr = 1;
+let color = "#ffffff";
+let song = null;
+let play = { uri: "", pos: 0, at: 0, playing: false };
+let shown = new Float32Array(0);
+let weights = new Float32Array(0);
+let frame = 0;
+let last = 0;
+const bands = new Float32Array(5);
+
+function resize() {
+  if (!canvas) return;
+  canvas.width = Math.max(1, Math.round(width * dpr));
+  canvas.height = Math.max(1, Math.round(height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const count = Math.max(0, Math.floor((width + BAR_GAP) / (BAR_WIDTH + BAR_GAP)));
+  if (count !== shown.length) {
+    shown = new Float32Array(count);
+    weights = new Float32Array(count);
+    for (let i = 0; i < count; i++) weights[i] = 0.82 + 0.18 * Math.abs(Math.sin(i * 12.9898));
+  }
+}
+
+function sample(t) {
+  const x = t / song.step;
+  const n = Math.floor(x);
+  const f = x - n;
+  for (let k = 0; k < 5; k++) {
+    const band = song.bands[k];
+    const a = band[Math.min(n, band.length - 1)] || 0;
+    const b = band[Math.min(n + 1, band.length - 1)] || a;
+    bands[k] = a + (b - a) * f;
+  }
+  const starts = song.segStarts;
+  let lo = 0;
+  let hi = starts.length - 1;
+  if (hi < 0 || starts[0] > t) return -1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo * 12;
+}
+
+function tick(now) {
+  frame = 0;
+  if (!ctx) return;
+  const dt = Math.min(0.1, last ? (now - last) / 1000 : 1 / 60);
+  last = now;
+  const live = !!song && play.playing && play.uri === song.uri;
+  let pitch = -1;
+  if (live) {
+    const t = Math.min(song.duration, Math.max(0, (play.pos + Date.now() - play.at) / 1000));
+    pitch = sample(t);
+  }
+  const up = 1 - Math.exp(-dt / ATTACK);
+  const down = 1 - Math.exp(-dt / RELEASE);
+  const count = shown.length;
+  let moving = false;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < count; i++) {
+    let goal = 0;
+    if (live) {
+      const x = count > 1 ? Math.abs(i / (count - 1) - 0.5) * 2 : 0;
+      const pos = x * 4;
+      const k = Math.floor(pos);
+      const f = pos - k;
+      const a = bands[k];
+      const b = bands[Math.min(k + 1, 4)];
+      const tone = pitch >= 0 ? song.segPitches[pitch + ((i * 7) % 12)] : 0;
+      goal = Math.min(1, (a + (b - a) * f) * (0.7 + 0.3 * tone) * weights[i]);
+    }
+    shown[i] += (goal - shown[i]) * (goal > shown[i] ? up : down);
+    if (shown[i] > 0.005) moving = true;
+    const h = MIN_BAR + shown[i] * (height - MIN_BAR);
+    ctx.roundRect(i * (BAR_WIDTH + BAR_GAP), height - h, BAR_WIDTH, h, BAR_WIDTH / 2);
+  }
+  ctx.fill();
+  if (live || moving) frame = raf(tick);
+  else last = 0;
+}
+
+self.onmessage = (event) => {
+  const m = event.data;
+  if (m.type === "canvas") {
+    canvas = m.canvas;
+    ctx = canvas.getContext("2d");
+  } else if (m.type === "size") {
+    width = m.width;
+    height = m.height;
+    dpr = m.dpr;
+    resize();
+  } else if (m.type === "color") color = m.color;
+  else if (m.type === "song") song = m.song;
+  else if (m.type === "play") play = m.play;
+  if (!frame && ctx) frame = raf(tick);
+};
+`;
+
+  // src/settings/features/playbarVisualizer.ts
+  var PLAYBAR_EQ_KEY = "liquify-playbar-eq";
+  var STYLE_ID19 = "liquify-playbar-eq-style";
+  var CANVAS_CLASS = "liquify-playbar-eq";
+  var PLAYBAR2 = ".Root__now-playing-bar";
+  var HEIGHT = 40;
+  var CSS = `
+.${CANVAS_CLASS} {
+  position: absolute;
+  bottom: 100%;
+  z-index: -1;
+  height: ${HEIGHT}px;
+  pointer-events: none;
+  color: var(--liquify-accent, var(--accent-color, #1ed760));
+}`;
+  var canvas = null;
+  var host2 = null;
+  var worker2 = null;
+  var workerUrl2 = "";
+  var resize = null;
+  var stopSong = null;
+  var stopPlay = null;
+  var timer = 0;
+  var song2 = null;
+  var color = "";
+  function isEnabled() {
+    return readLS(PLAYBAR_EQ_KEY, "off") === "on";
+  }
+  function post(message) {
+    worker2?.postMessage(message);
+  }
+  function layout() {
+    if (!canvas || !host2) return;
+    const radius = parseFloat(getComputedStyle(host2).borderTopLeftRadius) || 0;
+    const inset = Math.min(radius, host2.clientWidth / 4);
+    const width = Math.max(0, host2.clientWidth - 2 * inset);
+    canvas.style.left = `${inset}px`;
+    canvas.style.width = `${width}px`;
+    post({ type: "size", width, height: HEIGHT, dpr: window.devicePixelRatio || 1 });
+  }
+  function sendColor() {
+    if (!canvas) return;
+    const next = getComputedStyle(canvas).color;
+    if (next === color) return;
+    color = next;
+    post({ type: "color", color });
+  }
+  function teardown() {
+    worker2?.terminate();
+    worker2 = null;
+    resize?.disconnect();
+    resize = null;
+    canvas?.remove();
+    canvas = null;
+    host2 = null;
+    color = "";
+  }
+  function mount() {
+    const bar = document.querySelector(PLAYBAR2);
+    if (!bar || canvas?.isConnected && canvas.parentElement === bar) return;
+    teardown();
+    host2 = bar;
+    canvas = document.createElement("canvas");
+    canvas.className = CANVAS_CLASS;
+    bar.appendChild(canvas);
+    if (!workerUrl2) workerUrl2 = URL.createObjectURL(new Blob([PLAYBAR_WORKER], { type: "text/javascript" }));
+    const offscreen = canvas.transferControlToOffscreen();
+    worker2 = new Worker(workerUrl2);
+    worker2.postMessage({ type: "canvas", canvas: offscreen }, [offscreen]);
+    resize = new ResizeObserver(layout);
+    resize.observe(bar);
+    layout();
+    sendColor();
+    post({ type: "song", song: song2 });
+    post({ type: "play", play: playback() });
+  }
+  function start() {
+    updateStyle(STYLE_ID19, CSS);
+    mount();
+    if (!stopSong) stopSong = watchSong((next) => {
+      song2 = next;
+      post({ type: "song", song: song2 });
+    });
+    if (!stopPlay) stopPlay = watchPlayback((play) => post({ type: "play", play }));
+    if (!timer) timer = window.setInterval(() => {
+      mount();
+      sendColor();
+    }, 1e3);
+  }
+  function stop() {
+    stopSong?.();
+    stopSong = null;
+    stopPlay?.();
+    stopPlay = null;
+    if (timer) clearInterval(timer);
+    timer = 0;
+    teardown();
+    if (workerUrl2) URL.revokeObjectURL(workerUrl2);
+    workerUrl2 = "";
+    updateStyle(STYLE_ID19, "");
+  }
+  onStop(stop);
+  function installPlaybarVisualizer() {
+    if (isEnabled()) start();
+    else stop();
+  }
+  function setPlaybarEq(mode) {
+    localStorage.setItem(PLAYBAR_EQ_KEY, mode === "on" ? "on" : "off");
+    installPlaybarVisualizer();
+  }
+
+  // src/settings/gear.ts
+  var GEAR_ID = "liquify-settings-gear-btn";
+  function getGearSvg() {
+    return `
+    <svg role="img" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
+      fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="butt" stroke-linejoin="miter">
+      <path vector-effect="non-scaling-stroke" d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065" />
+      <path vector-effect="non-scaling-stroke" d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" />
+    </svg>
+  `;
+  }
+  var gearButton = null;
+  function initLiquifyGearInjection(t) {
+    if (gearButton) return;
+    try {
+      gearButton = host.Topbar.add({
+        label: t.settingsTitle || "Liquify Settings",
+        icon: getGearSvg(),
+        side: "right",
+        onClick: () => {
+          if (typeof window.showLiquifySettingsMenu === "function") window.showLiquifySettingsMenu();
+        }
+      });
+      gearButton.element.id = GEAR_ID;
+      console.info("[Liquify] Settings button successfully loaded.");
+    } catch (e) {
+      console.error("[Liquify] Settings button failed to load:", e);
+    }
+  }
+
+  // src/settings/links.ts
+  var LIQUIFY_DISCORD_URL = "https://discord.gg/QRMnrgjhvq";
+  var LIQUIFY_GITHUB_URL = "https://github.com/NMWplays/Liquify";
+
   // src/settings/react-shim.ts
   function getReact() {
-    return window?.Spicetify?.React || window?.React;
+    return host.React || window?.React;
   }
   function requireReact() {
     const react = getReact();
-    if (!react) throw new Error("Spicetify.React is not ready yet");
+    if (!react) throw new Error("React is not ready yet");
     return react;
   }
   var ReactFacade = {
@@ -7325,9 +8425,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       const react = getReact();
       return react?.memo ? react.memo(component, compare) : component;
     },
-    forwardRef(render) {
+    forwardRef(render3) {
       const react = getReact();
-      return react?.forwardRef ? react.forwardRef(render) : render;
+      return react?.forwardRef ? react.forwardRef(render3) : render3;
     },
     createElement(...args) {
       return requireReact().createElement(...args);
@@ -7668,7 +8768,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     }
     .liquifyHeaderActionBtn:hover { background: var(--accent-color) !important; }
     .liquifyHeaderActionBtn svg { width: 16px; height: 16px; display: block; }
-    /* Stroked rather than filled, matching the drawn close glyph below. */
     .liquifyCloseBtn svg {
       width: 18px;
       height: 18px;
@@ -7682,7 +8781,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       flex: 1 1 auto;
       overflow-x: hidden;
       overflow-y: auto;
-      /* Safe padding so large outer glows don't get clipped by the scroll container */
       padding: 34px;
       padding-top: 0px;
       padding-right: 22px;
@@ -7733,7 +8831,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       min-width: 0;
       overflow-x: auto;
       overflow-y: hidden;
-      /* Room so the buttons' hover scale and glow aren't clipped by the scroll container. */
       padding: 10px 12px 13px;
       scrollbar-width: none;
       -ms-overflow-style: none;
@@ -7757,9 +8854,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       line-height: 1;
       transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), box-shadow 0.28s ease, background-color 0.2s ease;
     }
-    /* Drawn rather than the \u2039 \u203A characters: at this size the glyphs render thin
-       and sit off-centre, since their metrics depend on whichever font Spotify
-       has loaded. */
     .liquifySectionNavScrollBtn svg {
       display: block;
       width: 14px;
@@ -7800,7 +8894,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       padding: 10px;
       border-radius: 17px;
     }
-    .liquifyLabel { min-width: 140px; text-align: left; flex: 1 1 140px; }
+    .liquifyLabel { min-width: 140px; text-align: left; flex: 1 1 140px; overflow-wrap: break-word; }
     .liquifyRowControls {
       display: flex;
       gap: 10px;
@@ -7856,7 +8950,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       will-change: transform;
     }
     .liquifySelectBtn.isOpen .liquifySelectChevron::before { transform: rotate(-135deg); }
-    .liquifySelectBtn:focus-visible { outline: 2px solid var(--spice-button, var(--liquify-accent, var(--accent-color))); outline-offset: 2px; }
+    .liquifySelectBtn:focus-visible { outline: 2px solid var(--liquify-accent, var(--accent-color, #1ed760)); outline-offset: 2px; }
     .liquifySelectMenu {
       position: fixed;
       z-index: 999999;
@@ -7888,45 +8982,40 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       box-shadow: var(--liquify-shadow);
       transform: scale(1.02);
     }
-    /* The current entry is bold *and* filled, so it reads as chosen at a glance
-       instead of only on close inspection. */
     .liquifySelectItem.isSelected {
       font-weight: 700;
       background: var(--liquify-glow-accent);
       box-shadow: var(--liquify-shadow);
     }
 
-    /* The same spring popupBounce.ts plays on Spotify's own menus, as a plain
-       animation: these menus are React portals that mount and unmount on the
-       spot, so there is no class for that module's enter/exit to hang off. Only
-       the entrance \u2014 an exit would need the element kept alive past its unmount,
-       which is the clone dance popupBounce has to do for Spotify's menus. */
-    @keyframes liquifyMenuPop {
-      from { opacity: 0; transform: translateY(-6px) scale(0.86); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
+    @keyframes liquifySelectIn {
+      from { opacity: 0; transform: translateY(-8px) scale(0.9); }
     }
-    /* The exit keeps its own, sharper curve \u2014 the same split popupBounce uses
-       between arriving and leaving. */
-    @keyframes liquifyMenuPopOut {
-      from { opacity: 1; transform: translateY(0) scale(1); }
-      to { opacity: 0; transform: translateY(8px) scale(0.95); }
+    @keyframes liquifySelectOut {
+      to { opacity: 0; transform: translateY(-6px) scale(0.94); }
     }
-    /* Gated on the Popup Bounce toggle, which uiEffects.ts mirrors onto <html> \u2014
-       one switch for these and for the menus popupBounce.ts animates. */
+    @keyframes liquifySelectItemIn {
+      from { opacity: 0; translate: -6px 0; }
+    }
     html.liquify-popup-bounce .liquifySelectMenu,
     html.liquify-popup-bounce .liquifyPopover,
     html.liquify-popup-bounce .liquifyLibrary {
-      transform-origin: top center;
-      animation: liquifyMenuPop 240ms cubic-bezier(0.34, 1.7, 0.64, 1) both;
+      transform-origin: top right;
+      animation: liquifySelectIn 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both;
     }
+    html.liquify-popup-bounce .liquifyLibrary { transform-origin: center; }
     html.liquify-popup-bounce .liquifySelectMenu.isClosing,
     html.liquify-popup-bounce .liquifyPopover.isClosing,
     html.liquify-popup-bounce .liquifyLibrary.isClosing {
-      animation: liquifyMenuPopOut 180ms cubic-bezier(0.8, 0, 0.2, 1) both;
+      animation: liquifySelectOut 0.18s cubic-bezier(0.5, 0, 0.75, 0) both;
       pointer-events: none;
     }
+    html.liquify-popup-bounce .liquifySelectItem,
+    html.liquify-popup-bounce .liquifyLibraryTile {
+      animation: liquifySelectItemIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      animation-delay: calc(40ms + var(--i, 0) * 35ms);
+    }
 
-    /* ---- Font picker ---- */
     .liquifyFontMenu {
       display: flex;
       flex-direction: column;
@@ -7934,9 +9023,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       padding: 8px;
       overflow: hidden;
     }
-    /* Search and filter share one row; the field takes whatever the dropdown
-       leaves. min-width:0 so it may actually shrink instead of forcing the row
-       wider than the menu. */
     .liquifyFontTop {
       flex: 0 0 auto;
       display: flex;
@@ -7956,24 +9042,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
-      /* Explicit, because overflow-y alone makes the other axis scrollable too \u2014
-         which is what put a horizontal scrollbar under the list. */
       overflow-x: clip;
       position: relative;
-      /* The room the hover scale grows into. Clipping happens at this padding
-         edge, so the inset is what keeps a scaled row from being cut off left
-         and right \u2014 and overflow-x above is what stops it scrolling instead. */
       padding: 4px 10px;
     }
-    /* Holds the full scroll height while only the visible rows exist inside it. */
     .liquifyFontRunway { position: relative; }
     .liquifyFontItem {
       position: absolute;
       left: 0;
       right: 0;
-      /* Must match ROW_HEIGHT in the picker: rows are placed by arithmetic, not
-         measured, so a mismatch here shows up as drift down the list. The 4px
-         is the gap, taken out of the row's own box. */
       height: 48px;
       margin-bottom: 4px;
       box-sizing: border-box;
@@ -7983,19 +9060,11 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       user-select: none;
       text-align: left;
       overflow: hidden;
-      /* Every row carries the rim, not just the one under the pointer. */
       box-shadow: var(--liquify-shadow);
       transition: background-color 0.25s ease, transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1);
     }
     .liquifyFontItem:hover { transform: scale(1.02); }
-    /* The current one keeps the rim and adds the accent fill, so it stays
-       distinct from whatever the pointer happens to be over. Never bolded \u2014 the
-       name is already set in its own face, and forcing a weight would
-       misrepresent the very thing being chosen. */
     .liquifyFontItem.isSelected { background: var(--liquify-glow-accent); }
-    /* !important and at class specificity, so a chosen body font \u2014 which sets
-       its own !important rule over the whole app \u2014 cannot repaint the previews
-       in itself. The variable is set per row. */
     .liquifyFontName,
     .liquifyFontPreview {
       font-family: var(--liquify-preview-font) !important;
@@ -8010,32 +9079,19 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       text-overflow: ellipsis;
     }
     .liquifyFontEmpty { padding: 10px; font-size: 12px; opacity: 0.6; text-align: center; }
-    /* Same height as a real row, so nothing shifts when they are replaced. */
     .liquifyFontSkeleton { pointer-events: none; opacity: 0.35; }
 
-    /* ---- Background image library ---- */
-    /* A click-catcher, and nothing more. It used to dim the page, which is what
-       made the panel read as a black box: backdrop-filter samples whatever is
-       painted behind the element, so a dark sheet directly underneath is all
-       the glass had left to refract. Transparent, the real UI is the backdrop
-       and the panel is glass like every other surface. */
     .liquifyLibraryScrim {
       position: fixed;
       inset: 0;
-      /* Above .liquifySectionNavScrollBtn (1000002), which is portalled to
-         <body> for the panel behind and would otherwise sit on top of the
-         pictures \u2014 glass and all. Hidden outright below, but the ordering
-         matters for anything else in that band. */
       z-index: 1000003;
       display: flex;
       align-items: center;
       justify-content: center;
     }
-    /* The settings panel's carousel arrows belong to the panel, not to this. */
     html.liquify-library-open .liquifySectionNavScrollBtn { display: none; }
     .liquifyLibrary {
       --glass-filter: url(#glass-filter--r1-7);
-      /* Wide enough for three tiles at their minimum, two on a small window. */
       width: min(820px, calc(100vw - 60px));
       max-height: min(640px, calc(100vh - 80px));
       display: flex;
@@ -8043,8 +9099,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       border-radius: 17px;
       overflow: hidden;
       background: transparent;
-      /* Darkened to match the settings panel and its dropdowns \u2014 over a bright
-         wallpaper the glass alone leaves the text washed out. */
       backdrop-filter: var(--glass-filter) blur(5px) brightness(0.8);
       -webkit-backdrop-filter: var(--glass-filter) blur(5px) brightness(0.8);
       box-shadow: var(--liquify-shadow);
@@ -8067,19 +9121,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
       gap: 12px;
       align-items: start;
-      /* Room for the hover scale to grow into without being clipped. */
       padding: 4px 12px 14px;
     }
     .liquifyLibraryTile {
       position: relative;
-      /* 16:9 as a percentage of the tile's own width, and deliberately not
-         aspect-ratio. On a grid item that ratio has to be transferred into the
-         row's size, and here it was not: the rows came out shorter than the
-         tiles standing in them, so the pictures overlapped once there were
-         enough to need a second row. A percentage padding resolves against the
-         inline size, which the column track has already made definite, so the
-         height is settled before rows are sized at all. height:0 keeps the
-         content box empty, and also stops any stretch from applying. */
       height: 0;
       padding-top: 56.25%;
       border-radius: 12px;
@@ -8089,14 +9134,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       background: rgba(255, 255, 255, 0.05);
       transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1);
     }
-    /* Driven by the same hover state as the remove button rather than by
-       :hover \u2014 the button is portalled out of the tile, so the pointer moving
-       onto it counts as leaving, and the picture would drop its scale just as
-       you reach for the X. */
     .liquifyLibraryTile.isHovered { transform: scale(1.02); }
-    /* Absolute, because the tile's height is all padding \u2014 inset resolves
-       against the padding box, so this fills it. */
-    .liquifyLibraryTile img {
+    .liquifyLibraryTile img,
+    .liquifyLibraryTile video {
       position: absolute;
       inset: 0;
       width: 100%;
@@ -8104,8 +9144,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       object-fit: cover;
       display: block;
     }
-    /* The chosen picture gets the accent as a ring drawn inside its own box, so
-       the frame does not shift the tile or fight the rounded corners. */
     .liquifyLibraryTile.isSelected::after {
       content: "";
       position: absolute;
@@ -8113,12 +9151,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       border-radius: inherit;
       box-shadow: inset 0 0 0 3px var(--liquify-glow-accent), var(--liquify-shadow);
     }
-    /* Portalled beside the panel and laid over the tile by coordinates \u2014 the
-       same trick the dropdown menus use, and here it is what makes the glass
-       work at all. Nested in the tile it had nothing to refract: the panel's
-       own backdrop-filter makes it a backdrop root, and the tile's hover scale
-       composites its subtree, so the button sampled an empty layer and came out
-       flat. Out here its backdrop is the page, cover and all. */
     .liquifyLibraryDelete {
       position: fixed;
       z-index: 1000004;
@@ -8133,9 +9165,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       cursor: pointer;
       color: white;
       background: transparent;
-      /* Blur and brightness only, no refraction: at 28px the lens distortion
-         has nothing to bend and only muddies the X. The brightness lifts the
-         button off dark artwork, which is most of it. */
       backdrop-filter: blur(6px) brightness(1.35);
       -webkit-backdrop-filter: blur(6px) brightness(1.35);
       box-shadow: var(--liquify-shadow);
@@ -8147,7 +9176,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       from { opacity: 0; transform: scale(0.7); }
       to { opacity: 1; transform: scale(1); }
     }
-    /* Tinted rather than filled, so the glass survives the hover. */
     .liquifyLibraryDelete:hover { background: rgba(220, 60, 60, 0.45); }
     .liquifyLibraryDelete:active { transform: scale(0.86); }
     .liquifyLibraryDelete svg { width: 13px; height: 13px; }
@@ -8183,10 +9211,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     }
     .liquifyColorPreviewRow { display: flex; align-items: center; gap: 10px; }
     .liquifyColorPreviewRow { margin-left: 17px; }
-    .liquifyColorPreview { width: 34px; height: 34px; border-radius: 10px; flex: 0 0 34px; }
+    .liquifyColorPreview { width: 34px; height: 34px; border-radius: 10px; flex: 0 0 34px; box-shadow: var(--liquify-shadow); }
     .liquifyHexInput { width: 120px; padding: 6px 8px; text-transform: uppercase; }
 
-    /* react-colorful styling (inline, because we don't import CSS files here) */
     .react-colorful {
       width: 200px;
       height: 200px;
@@ -8200,14 +9227,19 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     .react-colorful__saturation {
       position: relative;
       flex: 1 1 auto;
+      border-bottom: 0 !important;
       border-radius: 15px !important;
       overflow: visible !important;
       cursor: crosshair;
-      /* No bottom border look */
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.10),
-        inset 1px 0 0 rgba(255, 255, 255, 0.10),
-        inset -1px 0 0 rgba(255, 255, 255, 0.10);
+    }
+    .react-colorful__saturation::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      border-radius: inherit;
+      box-shadow: var(--liquify-shadow);
+      pointer-events: none;
     }
     .react-colorful__saturation .react-colorful__interactive { border-radius: 15px !important; }
     .react-colorful__saturation-white,
@@ -8256,7 +9288,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     }
     .react-colorful__hue .react-colorful__interactive { border-radius: 10px; }
 
-    /* Some react-colorful builds expose the last control wrapper as this class */
     .react-colorful__last-control {
       border-radius: 10px !important;
       overflow: visible !important;
@@ -8276,10 +9307,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), box-shadow 0.28s ease, background-color 0.2s ease !important;
     }
     .liquifyStepperBtn:hover { background: var(--accent-color) !important; transform: scale(1.15); }
-    /* Press feedback must NOT shrink the button: a smaller :active box pulls its
-       edge out from under the cursor, so an edge press releases outside the
-       button and the click never fires. Keep the hovered scale and darken
-       instead, so presses anywhere on the button register. */
     .liquifyStepperBtn:active { transform: scale(1.15); filter: brightness(0.82); }
     .liquifyNumberInput { width: 74px; padding: 5px 6px; text-align: center; }
     .liquifySubBlock { margin-left: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -8344,206 +9371,66 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     .liquifyTextInput::placeholder { color: rgba(255,255,255,0.4); }
     .liquifyIndentedBtn { margin-left: 31px; }
     .liquifyColorSwatch { width: 20px; height: 20px; border-radius: 6px; box-shadow: var(--liquify-shadow); }
-    .liquid-toggle {
-      --complete: 0;
-      --unchecked: transparent;
-      --checked: var(--spice-button-active, var(--spice-button, var(--accent-color, #1ed760)));
-      --control: #fff;
-      --border: 3px;
-      --width: 54;
-      --height: 30;
-      --transition: 0.2s;
-      --ease: ease-out;
+    .liquifyToggle {
+      --f: 0;
+      --checked: var(--liquify-accent, var(--accent-color, #1ed760));
+      --track: color-mix(in srgb, rgba(120, 120, 128, 0.36), var(--checked) calc(var(--f) * 100%));
       position: relative;
-      width: calc(var(--width) * 1px);
-      height: calc(var(--height) * 1px);
+      flex: 0 0 auto;
+      width: 64px;
+      height: 28px;
       padding: 0;
       border: 0;
       border-radius: 999px;
       background: transparent;
-      /* The rim (--liquify-shadow) lives on the .liquid-toggle__rim overlay
-         instead of here: these are inset shadows, and the opaque "on" indicator
-         would otherwise paint over them so the rim only showed in the off state. */
       cursor: pointer;
-      container-type: inline-size;
-      overflow: visible;
-      isolation: isolate;
-      transform-style: preserve-3d;
-      transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1);
-      flex: 0 0 auto;
       touch-action: none;
       user-select: none;
     }
-    .liquid-toggle * { pointer-events: none; }
-    .liquid-toggle:focus-visible {
+    .liquifyToggle * { pointer-events: none; }
+    .liquifyToggle:focus-visible {
       outline: 2px solid var(--checked);
       outline-offset: 3px;
     }
-    .liquid-toggle[aria-pressed="true"] { --complete: 100; }
-    .liquid-toggle[data-active="true"] {
-      --transition: 0.32s;
-      --ease: cubic-bezier(0.3, 2.25, 0.32, 1);
-    }
-    /* While dragging, kill the transition so the knob tracks the cursor 1:1.
-       Placed after the data-active rule so it wins on the shared --transition. */
-    .liquid-toggle[data-dragging="true"] {
-      --transition: 0s;
-      --ease: linear;
-    }
-    .liquid-toggle .indicator {
+    .liquifyToggleTrack {
       position: absolute;
       inset: 0;
       border-radius: inherit;
-      background: color-mix(in srgb, var(--unchecked), var(--checked) calc(var(--complete) * 1%));
-      transition: background-color var(--transition) var(--ease);
-      overflow: hidden;
-      z-index: 0;
+      background: var(--track);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 0 4px rgba(0, 0, 0, 0.15);
     }
-    .liquid-toggle .knockout {
+    .liquifyToggleKnob {
       position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      overflow: hidden;
-      z-index: 1;
-    }
-    .liquid-toggle .wrapper {
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      clip-path: inset(0 0 0 0 round 999px);
-      filter: blur(4px);
-      transition: filter var(--transition) var(--ease);
-    }
-    .liquid-toggle[data-active="true"] .wrapper,
-    .liquid-toggle:active .wrapper {
-      filter: blur(0);
-    }
-    .liquid-toggle .liquids {
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      overflow: hidden;
-      filter: url(#liquify-toggle-goo);
-    }
-    .liquid-toggle .liquid__shadow {
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      box-shadow:
-        inset 0 0 3px 3px var(--checked),
-        inset calc(((var(--complete) / 100) * 6px) - 3px) 0 3px 3px var(--checked);
-      opacity: calc(var(--complete) / 100);
-      transition: opacity var(--transition) var(--ease), box-shadow var(--transition) var(--ease);
-    }
-    .liquid-toggle .liquid__track {
-      position: absolute;
-      top: 50%;
       left: 0;
-      width: calc((var(--width) * 1px) - (0 * var(--border)));
-      height: calc((var(--height) * 1px) - (0 * var(--border)));
-      border-radius: inherit;
-      background: var(--checked);
-      /* Fade the accent fill with --complete so the toggle is transparent when
-         off and only shows the accent colour when on. */
-      opacity: calc(var(--complete) / 100);
-      translate: calc((var(--complete) / 100) * (100cqi - 100% - (6 * var(--border)))) -50%;
-      transition:
-        opacity var(--transition) var(--ease),
-        translate var(--transition) var(--ease),
-        height var(--transition) var(--ease),
-        width var(--transition) var(--ease),
-        left var(--transition) var(--ease);
+      top: 2px;
+      width: 40px;
+      height: 24px;
+      border-radius: 999px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2), 0 0 1px rgba(0, 0, 0, 0.15);
     }
-    .liquid-toggle .indicator--masked {
+    .liquifyToggleKnob > span {
       position: absolute;
       inset: 0;
       border-radius: inherit;
-      background: var(--checked);
-      z-index: 2;
-      opacity: calc(var(--complete) / 100);
-      transition: opacity var(--transition) var(--ease);
-      overflow: hidden;
     }
-    .liquid-toggle .indicator--masked .mask {
+    .liquifyToggleLens { overflow: hidden; }
+    .liquifyToggleLens > span {
       position: absolute;
-      top: 50%;
-      left: var(--border);
-      width: calc(60% - (2 * var(--border)));
-      height: calc(100% - (2 * var(--border)));
-      border-radius: inherit;
-      background: rgba(0,0,0,0.18);
-      translate: calc((var(--complete) / 100) * (100cqi - 60cqi - (0 * var(--border)))) -50%;
-      transition:
-        translate var(--transition) var(--ease),
-        height var(--transition) var(--ease),
-        width var(--transition) var(--ease),
-        margin var(--transition) var(--ease);
+      width: 64px;
+      height: 28px;
+      border-radius: 999px;
+      background: var(--track);
+      filter: blur(5px);
     }
-    .liquid-toggle .indicator__liquid {
-      position: absolute;
-      top: 50%;
-      left: var(--border);
-      width: calc(60% - (2 * var(--border)));
-      height: calc(100% - (2 * var(--border)));
-      border-radius: inherit;
-      translate: calc((var(--complete) / 100) * (100cqi - 100% - (2 * var(--border)))) -50%;
-      transition:
-        translate var(--transition) var(--ease),
-        scale var(--transition) var(--ease);
-      z-index: 3;
-      /* The knob body is OUR glass: theme.ts lists
-         ".liquid-toggle .indicator__liquid" as a glass target, so its
-         backdrop-filter paints the refraction here while the background stays transparent. The
-         box-shadow only adds the glass rim/depth \u2014 the lens itself is the
-         backdrop-filter, not these shadows. */
-      overflow: hidden;
+    .liquifyToggleSurface { background: #fff; }
+    .liquifyToggleRim {
+      opacity: 0;
+      background: rgba(255, 255, 255, 0.1);
       box-shadow:
-        inset 0 1px 1px rgba(255, 255, 255, 0.55),
-        inset 0 -1px 1px rgba(0, 0, 0, 0.28),
-        0 1px 3px rgba(0, 0, 0, 0.35);
-    }
-    .liquid-toggle[data-active="true"] .indicator--masked .mask,
-    .liquid-toggle:active .indicator--masked .mask {
-      height: calc((100% - (2 * var(--border))) * 1.65);
-      width: calc((60% - (2 * var(--border))) * 1.65);
-      margin-left: calc((60% - (2 * var(--border))) * -0.325);
-    }
-    .liquid-toggle[data-active="true"] .indicator__liquid,
-    .liquid-toggle:active .indicator__liquid {
-      scale: 1.65;
-    }
-    /* Thin top highlight + faint bottom shade painted over the glass lens so it
-       reads as glass without hiding the refraction underneath (replaces the
-       website's opaque white .cover / .shadow knob). */
-    .liquid-toggle .indicator__liquid .liquid-toggle__gloss {
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      background: linear-gradient(
-        to bottom,
-        rgba(255, 255, 255, 0.35),
-        rgba(255, 255, 255, 0) 45%,
-        rgba(0, 0, 0, 0.10)
-      );
-      pointer-events: none;
-    }
-    /* Pill rim highlight, painted above every colored/glass layer so it stays
-       visible whether the toggle is on or off (the inset --liquify-shadow would
-       otherwise be hidden by the opaque "on" indicator). */
-    .liquid-toggle .liquid-toggle__rim {
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      box-shadow: var(--liquify-shadow);
-      pointer-events: none;
-      z-index: 4;
-    }
-    .liquifyToggleFilters {
-      position: absolute;
-      width: 0;
-      height: 0;
-      overflow: hidden;
-      pointer-events: none;
+        inset 0 1px 0 rgba(255, 255, 255, 0.8),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.2),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+        inset 0 0 6px rgba(0, 0, 0, 0.2);
     }
 
     .liquifySection {
@@ -8617,9 +9504,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       transform: translateX(-50%) translateY(0);
     }
 
-    /* Settings panel open/close \u2014 uses the popup-bounce curves (see popupBounce.ts):
-       enter springs up from scale(0.86) with an overshoot; exit drops, shrinks and
-       fades with a sharp ease-in. transform-origin matches the popup bounce. */
     .liquifySettingsPanel {
       opacity: 0;
       transform: scale(0.86);
@@ -8644,8 +9528,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   var MENU_EXIT_MS = 180;
   function useMenuExit(open, setOpen) {
     const [closing, setClosing] = React.useState(false);
-    const timer = React.useRef(0);
-    React.useEffect(() => () => window.clearTimeout(timer.current), []);
+    const timer2 = React.useRef(0);
+    React.useEffect(() => () => window.clearTimeout(timer2.current), []);
     const requestClose = React.useCallback(() => {
       if (!open || closing) return;
       if (!isPopupBounceOn()) {
@@ -8653,18 +9537,35 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         return;
       }
       setClosing(true);
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => {
+      window.clearTimeout(timer2.current);
+      timer2.current = window.setTimeout(() => {
         setClosing(false);
         setOpen(false);
       }, MENU_EXIT_MS);
     }, [open, closing, setOpen]);
     React.useEffect(() => {
       if (open) return;
-      window.clearTimeout(timer.current);
+      window.clearTimeout(timer2.current);
       setClosing(false);
     }, [open]);
     return { closing, requestClose };
+  }
+  function useDropdownScrollLock(open, btnRef) {
+    const useLayout = React.useLayoutEffect || React.useEffect;
+    useLayout(() => {
+      if (!open) return;
+      const body = btnRef.current?.closest?.(".liquifySettingsPanel")?.querySelector?.(".liquifySettingsBody");
+      if (!body) return;
+      const block = (e) => e.preventDefault();
+      body.classList.add("isDropdownOpen");
+      body.addEventListener("wheel", block, { passive: false });
+      body.addEventListener("touchmove", block, { passive: false });
+      return () => {
+        body.classList.remove("isDropdownOpen");
+        body.removeEventListener("wheel", block);
+        body.removeEventListener("touchmove", block);
+      };
+    }, [open]);
   }
   function useOutsideClick(open, onClose, refs) {
     React.useEffect(() => {
@@ -8692,20 +9593,21 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const [open, setOpen] = React.useState(false);
     const [pos, setPos] = React.useState(null);
     const normalized = normalizeHexColor(props.value) || "#1DB954";
-    const [hex, setHex] = React.useState(normalized);
+    const [hex2, setHex] = React.useState(normalized);
     React.useEffect(() => {
       const next = normalizeHexColor(props.value);
-      if (!next || next === hex) return;
+      if (!next || next === hex2) return;
       setHex(next);
     }, [props.value]);
-    useOutsideClick(open, () => setOpen(false), [btnRef, popRef]);
+    const { closing, requestClose } = useMenuExit(open, setOpen);
+    useOutsideClick(open, requestClose, [btnRef, popRef]);
     const useLayout = React.useLayoutEffect || React.useEffect;
     useLayout(() => {
       if (!open) return;
       const recalc = () => {
         const btn = btnRef.current;
         if (!btn) return;
-        const r = btn.getBoundingClientRect();
+        const r = layoutRect(btn);
         const margin = 6;
         const panel = btn.closest?.(".liquifySettingsPanel");
         const body = panel?.querySelector?.(".liquifySettingsBody") ?? null;
@@ -8735,7 +9637,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       window.addEventListener("resize", recalc);
       window.addEventListener("scroll", recalc, true);
       const onKeyDown = (e) => {
-        if (e.key === "Escape") setOpen(false);
+        if (e.key === "Escape") requestClose();
       };
       document.addEventListener("keydown", onKeyDown, true);
       return () => {
@@ -8754,7 +9656,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       "div",
       {
         ref: popRef,
-        className: "liquifyPopover",
+        className: `liquifyPopover${closing ? " isClosing" : ""}`,
         style: {
           left: `${pos.left}px`,
           top: `${pos.top}px`,
@@ -8763,13 +9665,13 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           overflowY: "auto"
         }
       },
-      /* @__PURE__ */ React.createElement("div", { className: "liquifyColorPicker" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyColorPreviewRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyColorPreview", style: { background: hex } }), /* @__PURE__ */ React.createElement(
+      /* @__PURE__ */ React.createElement("div", { className: "liquifyColorPicker" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyColorPreviewRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyColorPreview", style: { background: hex2 } }), /* @__PURE__ */ React.createElement(
         "input",
         {
           className: "liquifyControlSurface liquifyHexInput",
-          value: hex,
+          value: hex2,
           onChange: (e) => setHex(e.target.value.toUpperCase()),
-          onBlur: () => commitHex(hex),
+          onBlur: () => commitHex(hex2),
           onKeyDown: (e) => {
             if (e.key === "Enter") e.target.blur();
           },
@@ -8779,9 +9681,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       )), /* @__PURE__ */ React.createElement(
         Z,
         {
-          color: hex,
+          color: hex2,
           onChange: (c2) => {
-            const next = normalizeHexColor(c2) || hex;
+            const next = normalizeHexColor(c2) || hex2;
             setHex(next);
             props.onChange(next);
           }
@@ -8795,8 +9697,12 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         type: "button",
         className: "liquifyControlSurface liquifyActionBtn",
         onClick: () => {
+          if (open) {
+            requestClose();
+            return;
+          }
           setPos(null);
-          setOpen((v2) => !v2);
+          setOpen(true);
         }
       },
       /* @__PURE__ */ React.createElement("span", { className: "liquifyInline" }, /* @__PURE__ */ React.createElement("span", { className: "liquifyColorSwatch", style: { background: normalized } }), normalized)
@@ -8842,15 +9748,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       });
       return () => cancelAnimationFrame(id);
     }, [open]);
-    useLayout(() => {
-      if (!open) return;
-      const body = btnRef.current?.closest?.(".liquifySettingsPanel")?.querySelector?.(".liquifySettingsBody");
-      if (!body) return;
-      body.classList.add("isDropdownOpen");
-      return () => {
-        body.classList.remove("isDropdownOpen");
-      };
-    }, [open]);
+    useDropdownScrollLock(open, btnRef);
     useLayout(() => {
       if (!open) {
         setPos(null);
@@ -8859,7 +9757,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       const recalc = () => {
         const btn = btnRef.current;
         if (!btn) return;
-        const r = btn.getBoundingClientRect();
+        const r = layoutRect(btn);
         const panel = btn.closest?.(".liquifySettingsPanel");
         const body = panel?.querySelector?.(".liquifySettingsBody") ?? null;
         const bounds = body?.getBoundingClientRect ? body.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
@@ -8920,7 +9818,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         {
           type: "text",
           className: "liquifyControlSurface liquifyFontSearch",
-          placeholder: "Search fonts...",
+          placeholder: props.labels.search,
           value: query,
           autoFocus: true,
           onChange: (e) => setQuery(e.target.value)
@@ -8931,17 +9829,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           value: category,
           onChange: setCategory,
           options: [
-            { value: "all", label: "All" },
+            { value: "all", label: props.labels.all },
             ...FONT_CATEGORIES.map((c2) => ({
               value: c2,
-              label: c2.charAt(0).toUpperCase() + c2.slice(1)
+              label: props.labels.categories[c2] || c2
             }))
           ]
         }
       )),
-      /* @__PURE__ */ React.createElement("div", { className: "liquifyFontList", ref: listRef, onScroll: onListScroll }, !ready && Array.from({ length: 6 }).map((_2, i2) => /* @__PURE__ */ React.createElement("div", { className: "liquifyFontItem liquifyFontSkeleton", style: { top: i2 * ROW_HEIGHT }, key: `skeleton-${i2}` }, /* @__PURE__ */ React.createElement("div", { className: "liquifyFontName" }, "\xA0"), /* @__PURE__ */ React.createElement("div", { className: "liquifyFontPreview" }, "\xA0"))), ready && // Full height for the scrollbar to work against, with only the
-      // window's rows inside it, each placed at its own offset.
-      /* @__PURE__ */ React.createElement("div", { className: "liquifyFontRunway", style: { height: `${rows.length * ROW_HEIGHT}px` } }, windowRows.map((f2, i2) => {
+      /* @__PURE__ */ React.createElement("div", { className: "liquifyFontList", ref: listRef, onScroll: onListScroll }, !ready && Array.from({ length: 6 }).map((_2, i2) => /* @__PURE__ */ React.createElement("div", { className: "liquifyFontItem liquifyFontSkeleton", style: { top: i2 * ROW_HEIGHT }, key: `skeleton-${i2}` }, /* @__PURE__ */ React.createElement("div", { className: "liquifyFontName" }, "\xA0"), /* @__PURE__ */ React.createElement("div", { className: "liquifyFontPreview" }, "\xA0"))), ready && /* @__PURE__ */ React.createElement("div", { className: "liquifyFontRunway", style: { height: `${rows.length * ROW_HEIGHT}px` } }, windowRows.map((f2, i2) => {
         const isDefault = f2.family === FONT_DEFAULT;
         return /* @__PURE__ */ React.createElement(
           "div",
@@ -8954,10 +9850,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
             },
             onClick: () => pick(f2.family)
           },
-          /* @__PURE__ */ React.createElement("div", { className: "liquifyFontName" }, isDefault ? "Spotify default" : f2.family),
+          /* @__PURE__ */ React.createElement("div", { className: "liquifyFontName" }, isDefault ? props.labels.spotifyDefault : f2.family),
           /* @__PURE__ */ React.createElement("div", { className: "liquifyFontPreview" }, "The quick brown fox")
         );
-      })), ready && shown.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "liquifyFontEmpty" }, "No fonts found"))
+      })), ready && shown.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "liquifyFontEmpty" }, props.labels.empty))
     ) : null;
     return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
       "button",
@@ -8974,15 +9870,17 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           setOpen(true);
         }
       },
-      /* @__PURE__ */ React.createElement("span", { className: "liquifySelectLabel" }, props.value === FONT_DEFAULT ? "Spotify default" : props.value),
+      /* @__PURE__ */ React.createElement("span", { className: "liquifySelectLabel" }, props.value === FONT_DEFAULT ? props.labels.spotifyDefault : props.value),
       /* @__PURE__ */ React.createElement("span", { className: "liquifySelectChevron", "aria-hidden": "true" })
     ), menu && (ReactDOM?.createPortal ? ReactDOM.createPortal(menu, document.body) : menu));
   }
   function BackgroundLibrary(props) {
+    const target = props.target ?? "background";
+    const allowVideo = target === "background";
+    const visible = (all) => allowVideo ? all : all.filter((item) => !isVideoBlob(item.blob));
+    const selectedKey = librarySelectedKey(target);
     const [items, setItems] = React.useState([]);
-    const [selected, setSelected] = React.useState(
-      () => localStorage.getItem(LIBRARY_SELECTED_KEY) || ""
-    );
+    const [selected, setSelected] = React.useState(() => localStorage.getItem(selectedKey) || "");
     const fileRef = React.useRef(null);
     const cardRef = React.useRef(null);
     const gridRef = React.useRef(null);
@@ -8993,11 +9891,13 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       if (!v2) props.onClose();
     });
     const reload = React.useCallback(() => {
-      void listImages().then(setItems);
+      void listImages().then((all) => setItems(visible(all)));
     }, []);
     React.useEffect(() => {
-      if (props.open) reload();
-    }, [props.open, reload]);
+      if (!props.open) return;
+      reload();
+      setSelected(localStorage.getItem(selectedKey) || "");
+    }, [props.open, reload, selectedKey]);
     const urls = React.useMemo(
       () => items.map((item) => URL.createObjectURL(item.blob)),
       [items]
@@ -9021,11 +9921,11 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     }, [props.open, requestClose]);
     React.useEffect(() => {
       if (!props.open) return;
-      let frame = 0;
+      let frame2 = 0;
       const onMove = (ev) => {
-        if (frame) return;
-        frame = requestAnimationFrame(() => {
-          frame = 0;
+        if (frame2) return;
+        frame2 = requestAnimationFrame(() => {
+          frame2 = 0;
           const grid = gridRef.current;
           if (!grid) return;
           const inside = (r) => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
@@ -9047,13 +9947,23 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       document.addEventListener("mousemove", onMove);
       return () => {
         document.removeEventListener("mousemove", onMove);
-        cancelAnimationFrame(frame);
+        cancelAnimationFrame(frame2);
       };
     }, [props.open]);
     React.useEffect(() => {
       if (props.open) return;
       setHover(null);
     }, [props.open]);
+    React.useEffect(() => {
+      const grid = gridRef.current;
+      if (!grid) return;
+      for (const video of Array.from(grid.querySelectorAll("video"))) {
+        const id = video.closest(".liquifyLibraryTile")?.dataset.id;
+        if (id && id === hover?.id) void video.play().catch(() => {
+        });
+        else video.pause();
+      }
+    }, [hover?.id, items]);
     React.useEffect(() => {
       const on = props.open || closing;
       document.documentElement.classList.toggle("liquify-library-open", on);
@@ -9062,7 +9972,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     if (!props.open && !closing) return null;
     const choose = (id) => {
       setSelected(id);
-      selectImage(id);
+      selectImage(id, target);
     };
     const modal = /* @__PURE__ */ React.createElement(
       "div",
@@ -9094,7 +10004,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         {
           ref: fileRef,
           type: "file",
-          accept: "image/*",
+          accept: allowVideo ? "image/*,video/*" : "image/*",
           multiple: true,
           style: { display: "none" },
           onChange: async (e) => {
@@ -9103,9 +10013,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
             if (!files.length) return;
             await addImages(files);
             input.value = "";
-            const next = await listImages();
+            const next = visible(await listImages());
             setItems(next);
-            if (!localStorage.getItem(LIBRARY_SELECTED_KEY) && next[0]) choose(next[0].id);
+            if (!localStorage.getItem(selectedKey) && next[0]) choose(next[0].id);
           }
         }
       )), /* @__PURE__ */ React.createElement("div", { className: "liquifyLibraryGrid", ref: gridRef, onScroll: () => setHover(null) }, items.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "liquifyLibraryEmpty" }, props.labels.empty), items.map((item, i2) => /* @__PURE__ */ React.createElement(
@@ -9115,9 +10025,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           "data-id": item.id,
           className: "liquifyLibraryTile" + (item.id === selected ? " isSelected" : "") + (item.id === hover?.id ? " isHovered" : ""),
           title: item.name,
+          style: { "--i": Math.min(i2, 12) },
           onClick: () => choose(item.id)
         },
-        /* @__PURE__ */ React.createElement("img", { src: urls[i2], alt: item.name })
+        isVideoBlob(item.blob) ? /* @__PURE__ */ React.createElement("video", { src: urls[i2], muted: true, loop: true, playsInline: true, preload: "metadata" }) : /* @__PURE__ */ React.createElement("img", { src: urls[i2], alt: item.name })
       ))))
     );
     const removeButton = hover && /* @__PURE__ */ React.createElement(
@@ -9132,7 +10043,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           const id = hover.id;
           setHover(null);
           await deleteImage(id);
-          if (id === selected) setSelected(localStorage.getItem(LIBRARY_SELECTED_KEY) || "");
+          if (id === selected) setSelected(localStorage.getItem(selectedKey) || "");
           reload();
         }
       },
@@ -9140,6 +10051,14 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     );
     const tree = /* @__PURE__ */ React.createElement(React.Fragment, null, modal, removeButton);
     return ReactDOM?.createPortal ? ReactDOM.createPortal(tree, document.body) : tree;
+  }
+  function layoutRect(el) {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const w2 = el.offsetWidth;
+    const h2 = el.offsetHeight;
+    return { left: cx - w2 / 2, right: cx + w2 / 2, top: cy - h2 / 2, bottom: cy + h2 / 2, width: w2, height: h2 };
   }
   function Select(props) {
     const btnRef = React.useRef(null);
@@ -9149,15 +10068,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const useLayout = React.useLayoutEffect || React.useEffect;
     const { closing, requestClose } = useMenuExit(open, setOpen);
     useOutsideClick(open, requestClose, [btnRef, menuRef]);
-    useLayout(() => {
-      if (!open) return;
-      const body = btnRef.current?.closest?.(".liquifySettingsPanel")?.querySelector?.(".liquifySettingsBody");
-      if (!body) return;
-      body.classList.add("isDropdownOpen");
-      return () => {
-        body.classList.remove("isDropdownOpen");
-      };
-    }, [open]);
+    useDropdownScrollLock(open, btnRef);
     const current = props.options.find((o) => o.value === props.value) ?? props.options[0];
     useLayout(() => {
       if (!open) return;
@@ -9187,7 +10098,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       const recalc = () => {
         const btn = btnRef.current;
         if (!btn) return;
-        const r = btn.getBoundingClientRect();
+        const r = layoutRect(btn);
         const margin = 6;
         const panel = btn.closest?.(".liquifySettingsPanel");
         const body = panel?.querySelector?.(".liquifySettingsBody") ?? null;
@@ -9232,11 +10143,12 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           transform: void 0
         }
       },
-      props.options.map((o) => /* @__PURE__ */ React.createElement(
+      props.options.map((o, i2) => /* @__PURE__ */ React.createElement(
         "div",
         {
           key: o.value,
           className: `liquifySelectItem${o.value === props.value ? " isSelected" : ""}`,
+          style: { "--i": Math.min(i2, 12) },
           onClick: () => {
             requestClose();
             props.onChange(o.value);
@@ -9264,137 +10176,235 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       /* @__PURE__ */ React.createElement("span", { className: "liquifySelectChevron", "aria-hidden": "true" })
     ), menu && (ReactDOM?.createPortal ? ReactDOM.createPortal(menu, document.body) : menu));
   }
+  var Spring = class {
+    constructor(dampingRatio, stiffness) {
+      this.dampingRatio = dampingRatio;
+      this.stiffness = stiffness;
+      this.value = 0;
+      this.velocity = 0;
+      this.target = 0;
+    }
+    get settled() {
+      return Math.abs(this.value - this.target) < 5e-4 && Math.abs(this.velocity) < 5e-3;
+    }
+    snap(value) {
+      this.value = this.target = value;
+      this.velocity = 0;
+    }
+    step(dt) {
+      const damping = 2 * this.dampingRatio * Math.sqrt(this.stiffness);
+      const h2 = dt / 4;
+      for (let i2 = 0; i2 < 4; i2++) {
+        const acceleration = -this.stiffness * (this.value - this.target) - damping * this.velocity;
+        this.velocity += acceleration * h2;
+        this.value += this.velocity * h2;
+      }
+    }
+  };
+  var TOGGLE_INSET = 2;
+  var TOGGLE_SIZE = { width: 64, height: 28 };
+  var TOGGLE_KNOB_WIDTH = 40;
+  function toggleGeometry() {
+    const dpr = window.devicePixelRatio || 1;
+    const inset = Math.max(1, Math.round(TOGGLE_INSET * dpr)) / dpr;
+    return {
+      inset,
+      height: TOGGLE_SIZE.height - 2 * inset,
+      travel: TOGGLE_SIZE.width - 2 * inset - TOGGLE_KNOB_WIDTH
+    };
+  }
+  var TOGGLE_PRESSED_SCALE = 1.5;
+  var TOGGLE_DRAG_THRESHOLD = 3;
   function Toggle(props) {
-    const [active, setActive] = React.useState(false);
     const btnRef = React.useRef(null);
-    const animatingRef = React.useRef(false);
-    const timersRef = React.useRef([]);
-    const downRef = React.useRef(false);
-    const draggingRef = React.useRef(false);
-    const draggedRef = React.useRef(false);
-    const startRef = React.useRef({ x: 0, complete: 0 });
-    const completeRef = React.useRef(0);
-    const DRAG_THRESHOLD = 3;
-    const BUBBLE_MS = 160;
-    const SLIDE_MS = 320;
-    const clearTimers = () => {
-      for (const t of timersRef.current) clearTimeout(t);
-      timersRef.current = [];
+    const knobRef = React.useRef(null);
+    const lensRef = React.useRef(null);
+    const surfaceRef = React.useRef(null);
+    const rimRef = React.useRef(null);
+    const propsRef = React.useRef(props);
+    propsRef.current = props;
+    const stateRef = React.useRef(null);
+    if (!stateRef.current) {
+      const s3 = {
+        value: new Spring(1, 1e3),
+        velocity: new Spring(0.5, 300),
+        press: new Spring(1, 1e3),
+        scaleX: new Spring(0.6, 250),
+        scaleY: new Spring(0.7, 250),
+        frame: 0,
+        lastFrame: 0,
+        releasePending: false,
+        dragging: false,
+        dragged: false,
+        dragFraction: 0,
+        startX: 0,
+        lastX: 0,
+        pending: null
+      };
+      s3.value.snap(props.checked ? 1 : 0);
+      s3.scaleX.snap(1);
+      s3.scaleY.snap(1);
+      stateRef.current = s3;
+    }
+    const s2 = stateRef.current;
+    const paint = () => {
+      const btn = btnRef.current;
+      const knob = knobRef.current;
+      const lens = lensRef.current;
+      if (!btn || !knob || !lens || !surfaceRef.current || !rimRef.current) return;
+      const fraction = clamp(s2.value.value, 0, 1);
+      const press3 = clamp(s2.press.value, 0, 1);
+      const speed = Math.abs(s2.velocity.value) / 50;
+      const scaleX = s2.scaleX.value / (1 - clamp(speed * 0.75, 0, 0.2));
+      const scaleY = s2.scaleY.value * (1 - clamp(speed * 0.25, 0, 0.2));
+      const g2 = toggleGeometry();
+      const x = g2.inset + fraction * g2.travel;
+      btn.style.setProperty("--f", String(fraction));
+      knob.style.top = `${g2.inset}px`;
+      knob.style.height = `${g2.height}px`;
+      knob.style.transform = `translateX(${x}px) scale(${scaleX}, ${scaleY})`;
+      lens.style.left = `${-x}px`;
+      lens.style.top = `${-g2.inset}px`;
+      lens.style.transformOrigin = `${x + TOGGLE_KNOB_WIDTH / 2}px ${g2.inset + g2.height / 2}px`;
+      lens.style.transform = `scale(${1 - 0.25 * press3})`;
+      surfaceRef.current.style.opacity = String(1 - press3);
+      rimRef.current.style.opacity = String(press3);
     };
-    const later = (fn, ms) => {
-      timersRef.current.push(setTimeout(fn, ms));
+    const onFrame = (time) => {
+      const dt = s2.lastFrame ? clamp((time - s2.lastFrame) / 1e3, 0, 0.05) : 1 / 60;
+      s2.lastFrame = time;
+      s2.value.step(dt);
+      s2.velocity.target = s2.value.velocity;
+      s2.velocity.step(dt);
+      s2.press.step(dt);
+      s2.scaleX.step(dt);
+      s2.scaleY.step(dt);
+      if (s2.releasePending && !s2.dragging && Math.abs(s2.value.value - s2.value.target) < 0.025) {
+        s2.releasePending = false;
+        s2.press.target = 0;
+        s2.scaleX.target = 1;
+        s2.scaleY.target = 1;
+      }
+      paint();
+      if (s2.pending !== null && !s2.dragging && !s2.releasePending && Math.abs(s2.value.value - s2.value.target) < 5e-3 && s2.press.value < 0.01 && Math.abs(s2.scaleX.value - 1) < 0.01 && Math.abs(s2.scaleY.value - 1) < 0.01) {
+        commit();
+      }
+      const settled = s2.value.settled && s2.velocity.settled && s2.press.settled && s2.scaleX.settled && s2.scaleY.settled && !s2.releasePending;
+      s2.frame = settled || !btnRef.current ? 0 : requestAnimationFrame(onFrame);
+      if (!s2.frame) {
+        rest();
+        commit();
+      }
     };
-    React.useEffect(() => () => clearTimers(), []);
-    const setComplete = (v2) => {
-      completeRef.current = v2;
-      btnRef.current?.style.setProperty("--complete", String(v2));
+    const rest = () => {
+      for (const spring of [s2.value, s2.velocity, s2.press, s2.scaleX, s2.scaleY]) spring.snap(spring.target);
+      paint();
+      if (knobRef.current) knobRef.current.style.willChange = "";
     };
-    const runToggle = () => {
-      if (animatingRef.current) return;
-      animatingRef.current = true;
-      setActive(true);
-      later(() => {
-        props.onChange(!props.checked);
-        later(() => {
-          setActive(false);
-          animatingRef.current = false;
-        }, SLIDE_MS);
-      }, BUBBLE_MS);
+    const commit = () => {
+      const next = s2.pending;
+      s2.pending = null;
+      if (next === null || next === propsRef.current.checked) return;
+      propsRef.current.onChange(next);
     };
+    const startAnimating = () => {
+      if (s2.frame) return;
+      if (knobRef.current) knobRef.current.style.willChange = "transform";
+      s2.lastFrame = 0;
+      s2.frame = requestAnimationFrame(onFrame);
+    };
+    const press2 = () => {
+      s2.releasePending = false;
+      s2.press.target = 1;
+      s2.scaleX.target = TOGGLE_PRESSED_SCALE;
+      s2.scaleY.target = TOGGLE_PRESSED_SCALE;
+      startAnimating();
+    };
+    const release = () => {
+      s2.releasePending = true;
+      startAnimating();
+    };
+    const animateTo = (checked) => {
+      press2();
+      s2.value.target = checked ? 1 : 0;
+      release();
+    };
+    const useLayout = React.useLayoutEffect || React.useEffect;
+    useLayout(() => {
+      paint();
+      return () => {
+        cancelAnimationFrame(s2.frame);
+        s2.frame = 0;
+        commit();
+      };
+    }, []);
+    React.useEffect(() => {
+      if (s2.pending !== null || s2.value.target >= 0.5 === props.checked) return;
+      animateTo(props.checked);
+    }, [props.checked]);
     const onPointerDown = (e) => {
-      if (e.button != null && e.button !== 0) return;
-      if (animatingRef.current) return;
-      const el = btnRef.current;
-      if (!el) return;
-      clearTimers();
-      animatingRef.current = false;
-      downRef.current = true;
-      draggingRef.current = false;
-      draggedRef.current = false;
-      startRef.current = { x: e.clientX, complete: props.checked ? 100 : 0 };
-      completeRef.current = startRef.current.complete;
+      if (e.button !== 0) return;
       try {
-        el.setPointerCapture?.(e.pointerId);
+        btnRef.current?.setPointerCapture?.(e.pointerId);
       } catch {
       }
-      setActive(true);
+      s2.dragging = true;
+      s2.dragged = false;
+      s2.dragFraction = s2.value.target;
+      s2.startX = s2.lastX = e.clientX;
+      press2();
     };
     const onPointerMove = (e) => {
-      if (!downRef.current) return;
-      const el = btnRef.current;
-      if (!el) return;
-      const dx = e.clientX - startRef.current.x;
-      if (!draggingRef.current && Math.abs(dx) < DRAG_THRESHOLD) return;
-      if (!draggingRef.current) {
-        draggingRef.current = true;
-        el.setAttribute("data-dragging", "true");
-      }
-      const travel = el.getBoundingClientRect().width * 0.4 || 1;
-      setComplete(clamp(startRef.current.complete + dx / travel * 100, 0, 100));
+      if (!s2.dragging) return;
+      if (!s2.dragged && Math.abs(e.clientX - s2.startX) < TOGGLE_DRAG_THRESHOLD) return;
+      const dx = e.clientX - s2.lastX;
+      s2.lastX = e.clientX;
+      if (!dx) return;
+      s2.dragged = true;
+      s2.dragFraction = clamp(s2.dragFraction + dx / toggleGeometry().travel, 0, 1);
+      s2.value.target = s2.dragFraction;
+      startAnimating();
+    };
+    const endDrag = () => {
+      if (!s2.dragging) return;
+      s2.dragging = false;
+      const current = s2.pending ?? propsRef.current.checked;
+      const next = s2.dragged ? s2.value.target >= 0.5 : !current;
+      s2.value.target = next ? 1 : 0;
+      s2.pending = next;
+      release();
     };
     const onPointerUp = (e) => {
-      if (!downRef.current) return;
-      downRef.current = false;
-      const el = btnRef.current;
-      if (el) try {
-        el.releasePointerCapture?.(e.pointerId);
+      endDrag();
+      try {
+        btnRef.current?.releasePointerCapture?.(e.pointerId);
       } catch {
       }
-      if (!draggingRef.current) return;
-      draggingRef.current = false;
-      draggedRef.current = true;
-      el?.removeAttribute("data-dragging");
-      setActive(false);
-      const target = completeRef.current >= 50 ? 100 : 0;
-      setComplete(target);
-      props.onChange(target === 100);
-      later(() => {
-        el?.style.removeProperty("--complete");
-      }, SLIDE_MS);
     };
-    const onPointerCancel = () => {
-      downRef.current = false;
-      draggingRef.current = false;
-      const el = btnRef.current;
-      el?.removeAttribute("data-dragging");
-      el?.style.removeProperty("--complete");
-      setActive(false);
+    const onClick = (e) => {
+      if (e.detail !== 0) return;
+      const next = !(s2.pending ?? props.checked);
+      s2.pending = next;
+      animateTo(next);
     };
-    const onClick = () => {
-      if (draggedRef.current) {
-        draggedRef.current = false;
-        return;
-      }
-      runToggle();
-    };
-    return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("svg", { className: "liquifyToggleFilters", "aria-hidden": "true", focusable: "false" }, /* @__PURE__ */ React.createElement("defs", null, /* @__PURE__ */ React.createElement("filter", { id: "liquify-toggle-goo" }, /* @__PURE__ */ React.createElement("feGaussianBlur", { in: "SourceGraphic", stdDeviation: "2", result: "blur" }), /* @__PURE__ */ React.createElement(
-      "feColorMatrix",
-      {
-        in: "blur",
-        mode: "matrix",
-        values: "1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 16 -10",
-        result: "goo"
-      }
-    ), /* @__PURE__ */ React.createElement("feComposite", { in: "SourceGraphic", in2: "goo", operator: "atop" })))), /* @__PURE__ */ React.createElement(
+    return /* @__PURE__ */ React.createElement(
       "button",
       {
         ref: btnRef,
         type: "button",
-        className: "liquid-toggle",
-        "data-active": active ? "true" : "false",
-        "aria-pressed": props.checked ? "true" : "false",
+        role: "switch",
+        "aria-checked": props.checked ? "true" : "false",
+        className: "liquifyToggle",
         onPointerDown,
         onPointerMove,
         onPointerUp,
-        onPointerCancel,
+        onPointerCancel: endDrag,
+        onLostPointerCapture: endDrag,
         onClick
       },
-      /* @__PURE__ */ React.createElement("span", { className: "indicator", "aria-hidden": "true" }),
-      /* @__PURE__ */ React.createElement("span", { className: "knockout", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("span", { className: "indicator indicator--masked" }, /* @__PURE__ */ React.createElement("span", { className: "mask" }))),
-      /* @__PURE__ */ React.createElement("span", { className: "wrapper", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("span", { className: "liquids" }, /* @__PURE__ */ React.createElement("span", { className: "liquid__shadow" }), /* @__PURE__ */ React.createElement("span", { className: "liquid__track" }))),
-      /* @__PURE__ */ React.createElement("span", { className: "indicator__liquid", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("span", { className: "liquid-toggle__gloss" })),
-      /* @__PURE__ */ React.createElement("span", { className: "liquid-toggle__rim", "aria-hidden": "true" })
-    ));
+      /* @__PURE__ */ React.createElement("span", { className: "liquifyToggleTrack", "aria-hidden": "true" }),
+      /* @__PURE__ */ React.createElement("span", { ref: knobRef, className: "liquifyToggleKnob", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("span", { className: "liquifyToggleLens" }, /* @__PURE__ */ React.createElement("span", { ref: lensRef })), /* @__PURE__ */ React.createElement("span", { ref: surfaceRef, className: "liquifyToggleSurface" }), /* @__PURE__ */ React.createElement("span", { ref: rimRef, className: "liquifyToggleRim" }))
+    );
   }
   function Stepper(props) {
     const [text, setText] = React.useState(String(props.value));
@@ -9440,12 +10450,46 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       "+"
     ));
   }
+  var lastScrollAt = 0;
+  var watchingScroll = false;
+  var SCROLL_SETTLE_MS = 150;
+  function scrollsSettings(e) {
+    const target = e.target;
+    if (!(target instanceof Element) || target === document.documentElement) return true;
+    const overlay = document.querySelector('[id$="-settings-react-overlay"]');
+    return !!overlay && (target.contains(overlay) || overlay.contains(target));
+  }
+  function watchScroll() {
+    if (watchingScroll) return;
+    watchingScroll = true;
+    const mark = () => {
+      lastScrollAt = Date.now();
+    };
+    window.addEventListener("wheel", mark, { capture: true, passive: true });
+    window.addEventListener("scroll", (e) => {
+      if (scrollsSettings(e)) mark();
+    }, { capture: true, passive: true });
+  }
   function ButtonTooltip(props) {
     const wrapRef = React.useRef(null);
-    const [render, setRender] = React.useState(false);
+    const [render3, setRender] = React.useState(false);
     const [shown, setShown] = React.useState(false);
     const [pos, setPos] = React.useState(null);
     const hideTimer = React.useRef(null);
+    const showTimer = React.useRef(null);
+    React.useEffect(() => {
+      watchScroll();
+    }, []);
+    const clearTimers = () => {
+      if (hideTimer.current) {
+        clearTimeout(hideTimer.current);
+        hideTimer.current = null;
+      }
+      if (showTimer.current) {
+        clearTimeout(showTimer.current);
+        showTimer.current = null;
+      }
+    };
     const computePos = () => {
       const el = wrapRef.current;
       if (!el) return;
@@ -9456,14 +10500,20 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       setPos({ left, top });
     };
     const handleEnter = () => {
-      if (hideTimer.current) {
-        clearTimeout(hideTimer.current);
-        hideTimer.current = null;
+      clearTimers();
+      const wait = lastScrollAt + SCROLL_SETTLE_MS - Date.now();
+      if (wait > 0) {
+        showTimer.current = window.setTimeout(handleEnter, wait);
+        return;
       }
       computePos();
       setRender(true);
     };
     const handleLeave = () => {
+      if (showTimer.current) {
+        clearTimeout(showTimer.current);
+        showTimer.current = null;
+      }
       setShown(false);
       hideTimer.current = window.setTimeout(() => {
         setRender(false);
@@ -9471,14 +10521,30 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       }, 220);
     };
     React.useEffect(() => {
-      if (!render || !pos) return;
+      if (!render3 || !pos) return;
       const id = requestAnimationFrame(() => setShown(true));
       return () => cancelAnimationFrame(id);
-    }, [render, pos]);
-    React.useEffect(() => () => {
-      if (hideTimer.current) clearTimeout(hideTimer.current);
-    }, []);
-    const popup = render && pos ? /* @__PURE__ */ React.createElement(
+    }, [render3, pos]);
+    React.useEffect(() => {
+      if (!render3) return;
+      const hide = () => {
+        clearTimers();
+        setShown(false);
+        setRender(false);
+        setPos(null);
+      };
+      const hideOnScroll = (e) => {
+        if (scrollsSettings(e)) hide();
+      };
+      window.addEventListener("wheel", hide, { capture: true, passive: true });
+      window.addEventListener("scroll", hideOnScroll, { capture: true, passive: true });
+      return () => {
+        window.removeEventListener("wheel", hide, { capture: true });
+        window.removeEventListener("scroll", hideOnScroll, { capture: true });
+      };
+    }, [render3]);
+    React.useEffect(() => () => clearTimers(), []);
+    const popup = render3 && pos ? /* @__PURE__ */ React.createElement(
       "div",
       {
         className: "liquifyTooltipPopup" + (shown ? " isVisible" : ""),
@@ -9499,7 +10565,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     );
   }
   function HelpTip(props) {
-    return /* @__PURE__ */ React.createElement(ButtonTooltip, { text: props.text }, /* @__PURE__ */ React.createElement("span", { className: "liquifyHelpIcon", role: "img", "aria-label": "Help", tabIndex: 0 }, "?"));
+    const label2 = React.useMemo(() => getTranslation().aria?.help || "Help", []);
+    return /* @__PURE__ */ React.createElement(ButtonTooltip, { text: props.text }, /* @__PURE__ */ React.createElement("span", { className: "liquifyHelpIcon", role: "img", "aria-label": label2, tabIndex: 0 }, "?"));
   }
   function Section(props) {
     return /* @__PURE__ */ React.createElement("div", { className: "liquifySection", id: props.id }, /* @__PURE__ */ React.createElement("div", { className: "liquifySectionTitle" }, props.title), /* @__PURE__ */ React.createElement("div", { className: "liquifySectionBody" }, props.children));
@@ -9507,146 +10574,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   function SubSection(props) {
     return /* @__PURE__ */ React.createElement("div", { className: "liquifySubSection" }, /* @__PURE__ */ React.createElement("div", { className: "liquifySubSectionTitle" }, props.title), props.children);
   }
-
-  // src/settings/gear.ts
-  var LIQUIFY_GEAR_HOST_SELECTOR = ".main-actionButtons";
-  function ensureLiquifyGearStyle() {
-    if (document.getElementById("liquify-gear-style")) return;
-    const style = document.createElement("style");
-    style.id = "liquify-gear-style";
-    style.textContent = `
-    #liquify-settings-gear-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 47px;
-      height: 47px;
-      border: 0;
-      background: transparent;
-      cursor: pointer;
-      color: var(--text-subdued);
-      z-index: 2;
-      align-self: center;
-      box-shadow: var(--liquify-shadow);
-      border-radius: 17px;
-      transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1) !important;
-    }
-    #liquify-settings-gear-btn:hover {
-      color: var(--text-base);
-      transform: scale(1.05);
-    }
-    #liquify-settings-gear-btn:focus-visible {
-      outline: 2px solid var(--spice-button, var(--liquify-accent));
-      outline-offset: 2px;
-    }
-    #liquify-settings-gear-btn svg { width: 18px; height: 18px; display: block; }
-  `;
-    document.head.appendChild(style);
-  }
-  function getGearSvg() {
-    return `
-    <svg role="img" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
-      fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="butt" stroke-linejoin="miter">
-      <path vector-effect="non-scaling-stroke" d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065" />
-      <path vector-effect="non-scaling-stroke" d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" />
-    </svg>
-  `;
-  }
-  function ensureLiquifyGearButton(t) {
-    const host = document.querySelector(LIQUIFY_GEAR_HOST_SELECTOR);
-    if (!host) {
-      console.warn("[Liquify] Settings button: host container not found (", LIQUIFY_GEAR_HOST_SELECTOR, ")");
-      return false;
-    }
-    if (host.querySelector?.("#liquify-settings-gear-btn")) return true;
-    ensureLiquifyGearStyle();
-    ensureSettingsUiStyle();
-    const btn = document.createElement("button");
-    btn.id = "liquify-settings-gear-btn";
-    btn.type = "button";
-    btn.setAttribute("aria-label", t.settingsTitle);
-    btn.innerHTML = getGearSvg();
-    btn.style.setProperty("-webkit-app-region", "no-drag");
-    btn.style.pointerEvents = "auto";
-    let gearTooltipEl = null;
-    let gearTooltipTimer = null;
-    btn.addEventListener("mouseenter", () => {
-      if (gearTooltipTimer) {
-        clearTimeout(gearTooltipTimer);
-        gearTooltipTimer = null;
-      }
-      if (!gearTooltipEl) {
-        gearTooltipEl = document.createElement("div");
-        gearTooltipEl.className = "liquifyTooltipPopup";
-        gearTooltipEl.textContent = t.settingsTitle || "Liquify Settings";
-        document.body.appendChild(gearTooltipEl);
-      }
-      const r = btn.getBoundingClientRect();
-      let left = r.left + r.width / 2;
-      let top = r.bottom + 6;
-      if (top + 40 > window.innerHeight - 4) top = r.top - 40 - 6;
-      gearTooltipEl.style.left = left + "px";
-      gearTooltipEl.style.top = top + "px";
-      void gearTooltipEl.offsetWidth;
-      gearTooltipEl.classList.add("isVisible");
-    });
-    btn.addEventListener("mouseleave", () => {
-      const tip = gearTooltipEl;
-      if (!tip) return;
-      tip.classList.remove("isVisible");
-      if (gearTooltipTimer) clearTimeout(gearTooltipTimer);
-      gearTooltipTimer = setTimeout(() => {
-        tip.remove();
-        if (gearTooltipEl === tip) gearTooltipEl = null;
-        gearTooltipTimer = null;
-      }, 220);
-    });
-    btn.addEventListener("click", () => {
-      if (typeof window.showLiquifySettingsMenu === "function") window.showLiquifySettingsMenu();
-    });
-    host.insertBefore(btn, host.firstChild);
-    console.info("[Liquify] Settings button successfully loaded.");
-    return true;
-  }
-  function initLiquifyGearInjection(t) {
-    const tryInsert = () => {
-      try {
-        ensureLiquifyGearButton(t);
-      } catch (e) {
-        console.error("[Liquify] Settings button failed to load:", e);
-      }
-    };
-    tryInsert();
-    const anyWin = window;
-    if (!anyWin._liquifyGearInsertTimer) {
-      const startedAt = Date.now();
-      anyWin._liquifyGearInsertTimer = setInterval(() => {
-        const host = document.querySelector(LIQUIFY_GEAR_HOST_SELECTOR);
-        const hasBtn = !!document.querySelector("#liquify-settings-gear-btn");
-        if (hasBtn || Date.now() - startedAt > 1e4) {
-          if (!hasBtn) console.error("[Liquify] Settings button failed to load: timed out after 10s \u2014 host container never appeared.");
-          clearInterval(anyWin._liquifyGearInsertTimer);
-          anyWin._liquifyGearInsertTimer = null;
-          return;
-        }
-        if (host) tryInsert();
-      }, 200);
-    }
-    if (!anyWin._liquifyGearObserver) {
-      anyWin._liquifyGearObserver = new MutationObserver(() => {
-        if (anyWin._liquifyGearObserver._debounce) clearTimeout(anyWin._liquifyGearObserver._debounce);
-        anyWin._liquifyGearObserver._debounce = setTimeout(() => {
-          tryInsert();
-          anyWin._liquifyGearObserver._debounce = null;
-        }, 60);
-      });
-      anyWin._liquifyGearObserver.observe(document.body, { childList: true, subtree: true });
-    }
-  }
-
-  // src/settings/links.ts
-  var LIQUIFY_DISCORD_URL = "https://discord.gg/QRMnrgjhvq";
-  var LIQUIFY_GITHUB_URL = "https://github.com/NMWplays/Liquify";
 
   // src/settings/features/config.ts
   var PLAIN_KEYS = [
@@ -9682,6 +10609,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   var CONFIG_KEYS = [
     ...PLAIN_KEYS,
     FLOATING_PLAYER_KEY,
+    PLAYBAR_BLUR_KEY,
+    COVER_FLIP_KEY,
+    NPV_COVER_ANIM_KEY,
     CONNECT_BAR_KEY,
     HOME_LAYOUT_KEY,
     POPUP_BOUNCE_KEY,
@@ -9696,6 +10626,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     THEMED_LYRICS_KEY,
     LYRICS_FONT_SIZE_KEY,
     LYRICS_MARGIN_KEY,
+    LYRICS_CARD_SHOW_KEY,
+    LYRICS_CARD_HEIGHT_MODE_KEY,
+    LYRICS_CARD_HEIGHT_KEY,
     NSC_SHOW_KEY,
     NSC_POSITION_KEY,
     NSC_HEIGHT_KEY,
@@ -9707,6 +10640,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     NSC_GAP_PLAYER_KEY,
     NSC_BORDER_RADIUS_KEY,
     NSC_COVER_BORDER_RADIUS_KEY,
+    NSC_BLUR_KEY,
+    NSC_COVER_FLIP_KEY,
     NPVC_MODE_KEY,
     NPVC_SHOW_ALWAYS_KEY,
     NPVC_BLUR_KEY,
@@ -9717,16 +10652,16 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     CCA_MARGIN_LEFT_KEY,
     PLAYBAR_COVER_BORDER_RADIUS_KEY,
     PLAYER_ICONS_KEY,
+    PLAYBAR_EQ_KEY,
     ...Object.values(SIDEBARS).flatMap((spec) => [spec.key, spec.amountKey]),
     LOCAL_FILES_TRANSPARENT_KEY,
     FONT_BODY_KEY,
     FONT_HEADING_KEY,
     VINYL_SPEED_KEY,
     ...Object.values(VINYL_SURFACES).map((spec) => spec.key),
+    ...Object.values(VINYL_DETAILS).map((spec) => spec.key),
     BG_ENGINE_KEY,
     ...Object.values(KAWARP_KEYS),
-    // liquify-bg-blur / -brightness are already in PLAIN_KEYS; the set below adds
-    // the per-engine values without having to repeat them by hand.
     ...Object.values(BG_SURFACES).flatMap((spec) => [spec.blurKey, spec.brightnessKey])
   ];
   var CONFIG_KEY_SET = new Set(CONFIG_KEYS);
@@ -9793,11 +10728,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   }
 
   // src/settings/components/SettingsContent.tsx
+  var IS_WINDOWS = /Windows/.test(navigator.userAgent);
   function SettingsContent(props) {
     const [lyricsMode, setLyricsMode] = React.useState(readLS("liquify-lyrics-mode", "romanization"));
     const [themedLyrics, setThemedLyricsState] = React.useState(readLS(THEMED_LYRICS_KEY, "on"));
     const [lyricsFontSize, setLyricsFontSizeState] = React.useState(readNum(LYRICS_FONT_SIZE_KEY, LYRICS_FONT_SIZE_DEFAULT));
     const [lyricsMargin, setLyricsMarginState] = React.useState(readNum(LYRICS_MARGIN_KEY, LYRICS_MARGIN_DEFAULT));
+    const [lyricsCard, setLyricsCardState] = React.useState(readLS(LYRICS_CARD_SHOW_KEY, "on"));
+    const [lyricsCardMode, setLyricsCardModeState] = React.useState(getLyricsCardHeightMode());
+    const [lyricsCardHeight, setLyricsCardHeightState] = React.useState(readNum(LYRICS_CARD_HEIGHT_KEY, LYRICS_CARD_HEIGHT_DEFAULT));
     const applyLyricsMode = (mode) => {
       setLyricsMode(mode);
       localStorage.setItem("liquify-lyrics-mode", mode);
@@ -9898,8 +10837,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         const sectionMatches = q2 !== "" && title.includes(q2);
         let anyVisible = false;
         section.querySelectorAll(".liquifyRow").forEach((row) => {
-          const label = (row.querySelector(".liquifyLabel")?.textContent || "").toLowerCase();
-          const matches = q2 === "" || sectionMatches || label.includes(q2);
+          const label2 = (row.querySelector(".liquifyLabel")?.textContent || "").toLowerCase();
+          const matches = q2 === "" || sectionMatches || label2.includes(q2);
           row.style.display = matches ? "" : "none";
           if (matches) anyVisible = true;
         });
@@ -9925,7 +10864,6 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       transparent: "Window Controls",
       config: "Config"
     };
-    const chooseFileLabel = t.chooseFile || "Choose file";
     const sectionNavScrollControls = sectionNavControlsReady && sectionNavControls && ReactDOM?.createPortal ? /* @__PURE__ */ React.createElement(React.Fragment, null, sectionNavScroll.left && ReactDOM.createPortal(
       /* @__PURE__ */ React.createElement(
         "div",
@@ -9993,13 +10931,13 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       }
       return initial;
     });
-    const applySidebarBlur = (side, patch) => {
+    const applySidebarBlur = (side, patch2) => {
       setSidebarBlurState((prev) => ({
         ...prev,
-        [side]: { ...prev[side], ...patch }
+        [side]: { ...prev[side], ...patch2 }
       }));
-      if (patch.on !== void 0) setSidebarBlur(side, patch.on ? "on" : "off");
-      if (patch.amount !== void 0) setSidebarBlurAmount(side, patch.amount);
+      if (patch2.on !== void 0) setSidebarBlur(side, patch2.on ? "on" : "off");
+      if (patch2.amount !== void 0) setSidebarBlurAmount(side, patch2.amount);
     };
     const [localFilesTransparent, setLocalFilesTransparentState] = React.useState(readLS(LOCAL_FILES_TRANSPARENT_KEY, "off"));
     const [vinyl, setVinylState] = React.useState(() => {
@@ -10008,6 +10946,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       return initial;
     });
     const [vinylSpeed, setVinylSpeedState] = React.useState(readNum(VINYL_SPEED_KEY, VINYL_SPEED_DEFAULT));
+    const [vinylDetails, setVinylDetailsState] = React.useState(() => {
+      const initial = {};
+      for (const detail of Object.keys(VINYL_DETAILS)) initial[detail] = isVinylDetailOn(detail);
+      return initial;
+    });
+    const applyVinylDetail = (detail, on) => {
+      setVinylDetailsState((prev) => ({ ...prev, [detail]: on }));
+      setVinylDetail(detail, on);
+    };
     const [bodyFont, setBodyFontState] = React.useState(readLS(FONT_BODY_KEY, FONT_DEFAULT));
     const [headingFont, setHeadingFontState] = React.useState(readLS(FONT_HEADING_KEY, FONT_DEFAULT));
     const applyVinyl = (surface, on) => {
@@ -10022,9 +10969,13 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const [actionBarBox, setActionBarBox] = React.useState(readLS("liquify-action-bar-box-mode", "show"));
     const [transparentPlayer, setTransparentPlayer] = React.useState(readLS("liquify-transparent-player", "off"));
     const [floatingPlayer, setFloatingPlayer] = React.useState(readLS(FLOATING_PLAYER_KEY, "off"));
+    const [playbarBlur, setPlaybarBlurState] = React.useState(readPlaybarBlur());
+    const [coverFlip, setCoverFlipState] = React.useState(isCoverFlipOn());
+    const [npvCoverAnim, setNpvCoverAnimState] = React.useState(getNpvCoverAnim());
     const [connectBar, setConnectBar] = React.useState(readLS(CONNECT_BAR_KEY, "show"));
     const [compactPlayer, setCompactPlayer] = React.useState(readLS("liquify-compact-player", "off"));
     const [playerIcons, setPlayerIcons] = React.useState(readLS(PLAYER_ICONS_KEY, "on"));
+    const [playbarEq, setPlaybarEqState] = React.useState(readLS(PLAYBAR_EQ_KEY, "off"));
     const [progressBarHeight, setProgressBarHeightState] = React.useState(readNum(PROGRESS_BAR_HEIGHT_KEY, PROGRESS_BAR_HEIGHT_DEFAULT));
     const [progressBarRadius, setProgressBarRadiusState] = React.useState(readNum(PROGRESS_BAR_RADIUS_KEY, PROGRESS_BAR_RADIUS_DEFAULT));
     const [progressBarCompat, setProgressBarCompatState] = React.useState(readLS(PROGRESS_BAR_COMPAT_KEY, "off") === "on");
@@ -10033,8 +10984,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const [artistBgUrl, setArtistBgUrl] = React.useState(readLS("liquify-artist-bg-url", ""));
     const [artistScrollBlur, setArtistScrollBlur] = React.useState(readNum("liquify-artist-scroll-blur", 15));
     const [artistScrollBrightness, setArtistScrollBrightness] = React.useState(readNum("liquify-artist-scroll-brightness", 70));
-    const [tcW, setTcW] = React.useState(readNum("liquify-tc-width", 135));
-    const [tcH, setTcH] = React.useState(readNum("liquify-tc-height", 64));
+    const [windowControls, setWindowControls] = React.useState(readLS(WINDOW_CONTROLS_KEY, "macos"));
     const [nscShow, setNscShow] = React.useState(readLS(NSC_SHOW_KEY, NSC_DEFAULTS.show));
     const [nscPosition, setNscPosition] = React.useState(readLS(NSC_POSITION_KEY, NSC_DEFAULTS.position));
     const [nscHeight, setNscHeight] = React.useState(readNum(NSC_HEIGHT_KEY, NSC_DEFAULTS.height));
@@ -10046,6 +10996,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const [nscGapToPlayer, setNscGapToPlayer] = React.useState(readNum(NSC_GAP_PLAYER_KEY, NSC_DEFAULTS.gapToPlayer));
     const [nscBorderRadius, setNscBorderRadius] = React.useState(readNum(NSC_BORDER_RADIUS_KEY, NSC_DEFAULTS.borderRadius));
     const [nscCoverBorderRadius, setNscCoverBorderRadius] = React.useState(readNum(NSC_COVER_BORDER_RADIUS_KEY, NSC_DEFAULTS.coverBorderRadius));
+    const [nscBlur, setNscBlur] = React.useState(readNum(NSC_BLUR_KEY, NSC_DEFAULTS.blur));
+    const [nscCoverFlip, setNscCoverFlip] = React.useState(isNscCoverFlipOn());
     const fireNscUpdate = () => window.dispatchEvent(new Event("liquifyNscUpdate"));
     const [playbarCoverRadius, setPlaybarCoverRadius] = React.useState(readNum(PLAYBAR_COVER_BORDER_RADIUS_KEY, PLAYBAR_COVER_DEFAULTS.borderRadius));
     const [ccaEnabled, setCcaEnabled] = React.useState(readLS(CCA_ENABLED_KEY, CCA_DEFAULTS.enabled));
@@ -10068,9 +11020,12 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const [configStatus, setConfigStatus] = React.useState(null);
     const [configDirty, setConfigDirty] = React.useState(false);
     const configFingerprint = React.useRef(settingsFingerprint());
-    const unixLike = isUnixLikeOS();
-    const artistFileRef = React.useRef(null);
     const [libraryOpen, setLibraryOpen] = React.useState(false);
+    const [libraryFor, setLibraryFor] = React.useState("background");
+    const openLibrary = (target) => {
+      setLibraryFor(target);
+      setLibraryOpen(true);
+    };
     const cfg = t.config || {};
     const handleConfigCopy = async () => {
       try {
@@ -10130,19 +11085,11 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     }, []);
     const applyAccentMode = (mode) => {
       setAccentMode(mode);
-      if (mode === "custom") {
-        applyAccent2(accentColor);
-      } else if (mode === "dynamic") {
-        resetDynamicAccentCache();
-        applyDynamicAccent();
-      } else {
-        resetAccentToDefault();
-      }
+      selectAccentMode(mode);
     };
     const applyAccentSource = (source) => {
       setAccentSource(source);
-      localStorage.setItem("liquify-accent-source", source);
-      window.dispatchEvent(new Event("liquifyAccentColorParamsChange"));
+      selectAccentSource(source);
     };
     const applyGlowMode = (mode) => {
       setGlowMode(mode);
@@ -10152,7 +11099,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const applyBgMode = async (mode) => {
       setBgMode(mode);
       localStorage.setItem("liquify-bg-mode", mode);
-      if (mode === "custom" && !getLibraryUrl()) setLibraryOpen(true);
+      if (mode === "custom" && !getLibraryUrl()) openLibrary("background");
       if (mode === "url") {
         const saved = localStorage.getItem("liquify-bg-url");
         if (!saved) return;
@@ -10162,13 +11109,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     const applyArtistMode = async (mode) => {
       setArtistBgMode(mode);
       localStorage.setItem("liquify-artist-bg-mode", mode);
-      if (mode === "custom") {
-        const saved = localStorage.getItem("liquify-artist-bg-image");
-        if (!saved) {
-          artistFileRef.current?.click();
-          return;
-        }
-      }
+      if (mode === "custom" && !getArtistLibraryUrl()) openLibrary("artist");
       if (mode === "url") {
         const saved = localStorage.getItem("liquify-artist-bg-url");
         if (!saved) return;
@@ -10229,25 +11170,13 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       setArtistScrollBrightness(value);
       applyArtistScrollEffect(artistScrollBlur, value);
     };
-    const applyTransparent = (w2, h2) => {
-      setTcW(w2);
-      setTcH(h2);
-      applyTransparentControls(w2, h2);
-    };
     const handleReset = () => {
-      localStorage.setItem("liquify-accent-mode", "dynamic");
-      localStorage.removeItem("liquify-custom-color");
-      localStorage.setItem("liquify-accent-sat-boost", "17");
-      localStorage.setItem("liquify-accent-light-boost", "11");
-      localStorage.setItem("liquify-accent-source", "background");
+      resetAccent();
       setAccentMode("dynamic");
       setAccentSource("background");
       setAccentColor("#1DB954");
       setAccentSatBoost(17);
       setAccentLightBoost(11);
-      resetDynamicAccentCache();
-      applyDynamicAccent();
-      window.dispatchEvent(new Event("liquifyAccentColorParamsChange"));
       localStorage.setItem("liquify-glow-mode", "default");
       localStorage.removeItem("liquify-glow-color");
       setGlowMode("default");
@@ -10291,11 +11220,8 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       localStorage.setItem("liquify-action-bar-box-mode", "show");
       setActionBarBox("show");
       applyActionBarBox("show");
-      localStorage.setItem("liquify-tc-width", "135");
-      localStorage.setItem("liquify-tc-height", "64");
-      setTcW(135);
-      setTcH(64);
-      applyTransparentControls(135, 64);
+      setWindowControls("macos");
+      applyWindowControls("macos");
       localStorage.setItem(PLAYBAR_COVER_BORDER_RADIUS_KEY, String(PLAYBAR_COVER_DEFAULTS.borderRadius));
       setPlaybarCoverRadius(PLAYBAR_COVER_DEFAULTS.borderRadius);
       applyPlaybarCoverBorderRadius(PLAYBAR_COVER_DEFAULTS.borderRadius);
@@ -10310,12 +11236,20 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       applyTransparentPlayer("off");
       setFloatingPlayer("off");
       applyFloatingPlayer("off");
+      setPlaybarBlur(null);
+      setPlaybarBlurState(PLAYBAR_BLUR_DEFAULT);
+      setCoverFlip(true);
+      setCoverFlipState(true);
+      setNpvCoverAnim("swipe");
+      setNpvCoverAnimState("swipe");
       setConnectBar("show");
       applyConnectBar("show");
       setCompactPlayer("off");
       applyCompactPlayer("off");
       setPlayerIcons("on");
       setPlayerControlIcons("on");
+      setPlaybarEqState("off");
+      setPlaybarEq("off");
       localStorage.setItem(CCA_ENABLED_KEY, CCA_DEFAULTS.enabled);
       localStorage.setItem(CCA_WIDTH_KEY, String(CCA_DEFAULTS.width));
       localStorage.setItem(CCA_HEIGHT_KEY, String(CCA_DEFAULTS.height));
@@ -10344,6 +11278,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       localStorage.setItem(NSC_VPAD_KEY, String(NSC_DEFAULTS.vPad));
       localStorage.setItem(NSC_GAP_PLAYER_KEY, String(NSC_DEFAULTS.gapToPlayer));
       localStorage.setItem(NSC_BORDER_RADIUS_KEY, String(NSC_DEFAULTS.borderRadius));
+      localStorage.setItem(NSC_BLUR_KEY, String(NSC_DEFAULTS.blur));
+      localStorage.setItem(NSC_COVER_FLIP_KEY, "on");
+      setNscCoverFlip(true);
+      setNscBlur(NSC_DEFAULTS.blur);
       localStorage.setItem(NSC_COVER_BORDER_RADIUS_KEY, String(NSC_DEFAULTS.coverBorderRadius));
       setNscShow(NSC_DEFAULTS.show);
       setNscPosition(NSC_DEFAULTS.position);
@@ -10366,6 +11304,12 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       setLyricsFontSize(LYRICS_FONT_SIZE_DEFAULT);
       setLyricsMarginState(LYRICS_MARGIN_DEFAULT);
       setLyricsMargin(LYRICS_MARGIN_DEFAULT);
+      setLyricsCardState("on");
+      setLyricsCardShown(true);
+      setLyricsCardModeState("fit");
+      setLyricsCardHeightMode("fit");
+      setLyricsCardHeightState(LYRICS_CARD_HEIGHT_DEFAULT);
+      setLyricsCardHeight(LYRICS_CARD_HEIGHT_DEFAULT);
       localStorage.setItem(POPUP_BOUNCE_KEY, "on");
       setPopupBounceMode("on");
       applyPopupBounce("on");
@@ -10389,6 +11333,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       resetVinyl();
       setVinylState({ npv: false, playbar: false, cinema: false });
       setVinylSpeedState(VINYL_SPEED_DEFAULT);
+      setVinylDetailsState({ grooves: true, label: true, tonearm: false });
       resetSidebarBlur();
       setSidebarBlurState({
         left: { on: false, amount: SIDEBAR_BLUR_DEFAULT },
@@ -10445,7 +11390,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       { id: "canvasCoverArt", title: titles.canvasCoverArt || "Canvas Cover Art" },
       { id: "playlist", title: titles.playlist },
       { id: "lyrics", title: titles.lyrics || "Lyrics" },
-      { id: "transparent", title: titles.transparent },
+      ...IS_WINDOWS ? [{ id: "transparent", title: titles.transparent }] : [],
       { id: "config", title: titles.config || "Config" }
     ].map((s2) => /* @__PURE__ */ React.createElement(
       "button",
@@ -10497,8 +11442,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         value: accentColor,
         onChange: (next) => {
           setAccentColor(next);
-          localStorage.setItem("liquify-custom-color", next);
-          applyAccent2(next);
+          selectCustomAccent(next);
         }
       }
     ))), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.accentSource, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.accentSource })), /* @__PURE__ */ React.createElement(
@@ -10513,12 +11457,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       }
     )), accentMode === "dynamic" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.accentSatBoost, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.accentSatBoost })), /* @__PURE__ */ React.createElement(Stepper, { value: accentSatBoost, min: 1, max: 100, onChange: (v2) => {
       setAccentSatBoost(v2);
-      localStorage.setItem("liquify-accent-sat-boost", String(v2));
-      window.dispatchEvent(new Event("liquifyAccentColorParamsChange"));
+      setAccentSaturation(v2);
     } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.accentLightBoost, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.accentLightBoost })), /* @__PURE__ */ React.createElement(Stepper, { value: accentLightBoost, min: 1, max: 100, onChange: (v2) => {
       setAccentLightBoost(v2);
-      localStorage.setItem("liquify-accent-light-boost", String(v2));
-      window.dispatchEvent(new Event("liquifyAccentColorParamsChange"));
+      setAccentLightness(v2);
     } })))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-background", title: titles.background }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.background, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.background })), /* @__PURE__ */ React.createElement("div", { className: "liquifyStackedControls" }, /* @__PURE__ */ React.createElement(
       Select,
       {
@@ -10537,9 +11479,9 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       {
         type: "button",
         className: "liquifyControlSurface liquifyActionBtn",
-        onClick: () => setLibraryOpen(true)
+        onClick: () => openLibrary("background")
       },
-      t.openLibrary || "Image Library"
+      t.mediaLibrary || "Media Library"
     ), bgMode === "url" && /* @__PURE__ */ React.createElement(
       "input",
       {
@@ -10599,8 +11541,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       BackgroundLibrary,
       {
         open: libraryOpen,
+        target: libraryFor,
         onClose: () => setLibraryOpen(false),
-        labels: {
+        labels: libraryFor === "background" ? {
+          title: t.mediaLibrary || "Media Library",
+          add: t.addMedia || "Add images or videos",
+          empty: t.mediaEmpty || "No images or videos yet. Add some to get started.",
+          remove: t.removeImage || "Remove",
+          close: t.close || "Close"
+        } : {
           title: t.imageLibrary || "Image Library",
           add: t.addImages || "Add images",
           empty: t.libraryEmpty || "No images yet. Add some to get started.",
@@ -10620,29 +11569,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         ],
         onChange: (m2) => void applyArtistMode(m2)
       }
-    ), artistBgMode === "custom" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+    ), artistBgMode === "custom" && /* @__PURE__ */ React.createElement(
       "button",
       {
         type: "button",
         className: "liquifyControlSurface liquifyActionBtn",
-        onClick: () => artistFileRef.current?.click()
+        onClick: () => openLibrary("artist")
       },
-      chooseFileLabel
-    ), /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        ref: artistFileRef,
-        type: "file",
-        accept: "image/*",
-        style: { display: "none" },
-        onChange: async (e) => {
-          const file = e.target.files?.[0];
-          if (!file) return;
-          await applyCustomArtistBackground(file);
-          props.artistCtrl?.applySavedModeIfArtist?.();
-        }
-      }
-    )), artistBgMode === "url" && /* @__PURE__ */ React.createElement(
+      t.openLibrary || "Image Library"
+    ), artistBgMode === "url" && /* @__PURE__ */ React.createElement(
       "input",
       {
         type: "text",
@@ -10680,6 +11615,20 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           setPopupBounceMode(v2);
           applyPopupBounce(v2);
         }
+      }
+    )), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.npvCoverAnim || "Sidebar Cover Animation:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.npvCoverAnim })), /* @__PURE__ */ React.createElement(
+      Select,
+      {
+        value: npvCoverAnim,
+        onChange: (v2) => {
+          setNpvCoverAnimState(v2);
+          setNpvCoverAnim(v2);
+        },
+        options: [
+          { value: "swipe", label: (t.npvCoverAnimOptions || {}).swipe || "Swipe" },
+          { value: "flip", label: (t.npvCoverAnimOptions || {}).flip || "Flip" },
+          { value: "off", label: (t.dropdown || {}).off || "Off" }
+        ]
       }
     ))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.homescreen || "Homescreen" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.newHomescreenLayout || "Use New Homescreen Layout:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.newHomescreenLayout })), /* @__PURE__ */ React.createElement(
       Toggle,
@@ -10724,10 +11673,10 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           setLocalFilesTransparent(v2);
         }
       }
-    ))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.typography || "Typography" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.bodyFont || "Body Font:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.bodyFont })), /* @__PURE__ */ React.createElement(FontPicker, { value: bodyFont, onChange: (v2) => {
+    ))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.typography || "Typography" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.bodyFont || "Body Font:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.bodyFont })), /* @__PURE__ */ React.createElement(FontPicker, { value: bodyFont, labels: t.fontPicker, onChange: (v2) => {
       setBodyFontState(v2);
       setFont("body", v2);
-    } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.headingFont || "Heading Font:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.headingFont })), /* @__PURE__ */ React.createElement(FontPicker, { value: headingFont, onChange: (v2) => {
+    } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.headingFont || "Heading Font:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.headingFont })), /* @__PURE__ */ React.createElement(FontPicker, { value: headingFont, labels: t.fontPicker, onChange: (v2) => {
       setHeadingFontState(v2);
       setFont("heading", v2);
     } }))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.vinyl || "Vinyl Cover Art" }, Object.keys(VINYL_SURFACES).map((surface) => /* @__PURE__ */ React.createElement("div", { className: "liquifyRow", key: surface }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, (t.vinyl || {})[surface] || surface, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.vinyl })), /* @__PURE__ */ React.createElement(
@@ -10736,7 +11685,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         checked: vinyl[surface],
         onChange: (checked) => applyVinyl(surface, checked)
       }
-    ))), Object.keys(VINYL_SURFACES).some((s2) => vinyl[s2]) && /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, (t.vinyl || {}).speed || "Seconds Per Turn:"), /* @__PURE__ */ React.createElement(
+    ))), Object.keys(VINYL_SURFACES).some((s2) => vinyl[s2]) && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, (t.vinyl || {}).speed || "Seconds Per Turn:"), /* @__PURE__ */ React.createElement(
       Stepper,
       {
         value: vinylSpeed,
@@ -10747,7 +11696,13 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           setVinylSpeed(v2);
         }
       }
-    )))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-player", title: titles.player }, /* @__PURE__ */ React.createElement(SubSection, { title: sub.sizeShape || "Size & Shape" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.playerWidth, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.playerWidth })), /* @__PURE__ */ React.createElement(
+    )), Object.keys(VINYL_DETAILS).map((detail) => /* @__PURE__ */ React.createElement("div", { className: "liquifyRow", key: detail }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, (t.vinyl || {})[detail] || detail, /* @__PURE__ */ React.createElement(HelpTip, { text: tips[`vinyl${detail[0].toUpperCase()}${detail.slice(1)}`] })), /* @__PURE__ */ React.createElement(
+      Toggle,
+      {
+        checked: vinylDetails[detail],
+        onChange: (checked) => applyVinylDetail(detail, checked)
+      }
+    )))))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-player", title: titles.player }, /* @__PURE__ */ React.createElement(SubSection, { title: sub.sizeShape || "Size & Shape" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.playerWidth, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.playerWidth })), /* @__PURE__ */ React.createElement(
       Select,
       {
         value: playerWidthMode,
@@ -10795,7 +11750,16 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           setProgressBarCompat(checked, ensureProgressBarRadiusApplied);
         }
       }
-    )))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.coverArt || "Cover Art" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.playbarCoverBorderRadius || "Cover Art Border Radius:"), /* @__PURE__ */ React.createElement(Stepper, { value: playbarCoverRadius, min: 0, max: 50, onChange: (v2) => {
+    )))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.coverArt || "Cover Art" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.coverFlip || "Flip Cover on Song Change:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.coverFlip })), /* @__PURE__ */ React.createElement(
+      Toggle,
+      {
+        checked: coverFlip,
+        onChange: (checked) => {
+          setCoverFlipState(checked);
+          setCoverFlip(checked);
+        }
+      }
+    )), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.playbarCoverBorderRadius || "Cover Art Border Radius:"), /* @__PURE__ */ React.createElement(Stepper, { value: playbarCoverRadius, min: 0, max: 50, onChange: (v2) => {
       setPlaybarCoverRadius(v2);
       applyPlaybarCoverBorderRadius(v2);
     } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.comfyCoverArt?.enabled || "Comfy Cover Art:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.comfyCoverArt })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRowControls" }, /* @__PURE__ */ React.createElement(
@@ -10833,6 +11797,17 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           const v2 = checked ? "on" : "off";
           setFloatingPlayer(v2);
           applyFloatingPlayer(v2);
+        }
+      }
+    )), floatingPlayer === "on" && /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.playbarBlur || "Playbar Blur (px):", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.playbarBlur })), /* @__PURE__ */ React.createElement(
+      Stepper,
+      {
+        value: playbarBlur,
+        min: 0,
+        max: 100,
+        onChange: (v2) => {
+          setPlaybarBlurState(v2);
+          setPlaybarBlur(v2);
         }
       }
     )), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.transparentPlayer || "Transparent Player:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.transparentPlayer })), /* @__PURE__ */ React.createElement(
@@ -10873,6 +11848,16 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           const v2 = checked ? "show" : "hide";
           setConnectBar(v2);
           applyConnectBar(v2);
+        }
+      }
+    ))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.visualizer || "Visualizer" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.playbarEq || "Playbar Equalizer:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.playbarEq })), /* @__PURE__ */ React.createElement(
+      Toggle,
+      {
+        checked: playbarEq === "on",
+        onChange: (checked) => {
+          const v2 = checked ? "on" : "off";
+          setPlaybarEqState(v2);
+          setPlaybarEq(v2);
         }
       }
     )))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-nextSongCard", title: titles.nextSongCard || "Next Song Card" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.nextSongCard?.show || "Show Next Song Card:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.nextSongCard })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRowControls" }, /* @__PURE__ */ React.createElement(
@@ -10936,7 +11921,20 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       setNscCoverBorderRadius(v2);
       localStorage.setItem(NSC_COVER_BORDER_RADIUS_KEY, String(v2));
       fireNscUpdate();
-    } })))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-canvasCoverArt", title: titles.canvasCoverArt || "Canvas Cover Art" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.canvasCoverArt?.mode || "Track Name Cover Art:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.canvasCoverArt })), /* @__PURE__ */ React.createElement(
+    } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow", style: { margin: 0 } }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.nextSongCard?.blur || "Blur (px):"), /* @__PURE__ */ React.createElement(Stepper, { value: nscBlur, min: 0, max: 50, onChange: (v2) => {
+      setNscBlur(v2);
+      localStorage.setItem(NSC_BLUR_KEY, String(v2));
+      fireNscUpdate();
+    } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow", style: { margin: 0 } }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.nextSongCard?.coverFlip || "Flip Cover on Song Change:"), /* @__PURE__ */ React.createElement(
+      Toggle,
+      {
+        checked: nscCoverFlip,
+        onChange: (checked) => {
+          setNscCoverFlip(checked);
+          localStorage.setItem(NSC_COVER_FLIP_KEY, checked ? "on" : "off");
+        }
+      }
+    )))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-canvasCoverArt", title: titles.canvasCoverArt || "Canvas Cover Art" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.canvasCoverArt?.mode || "Track Name Cover Art:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.canvasCoverArt })), /* @__PURE__ */ React.createElement(
       Select,
       {
         value: npvcMode,
@@ -10989,7 +11987,34 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     } })), themedLyrics === "on" && /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.lyricsMargin || "Lyrics Margin:"), /* @__PURE__ */ React.createElement(Stepper, { value: lyricsMargin, min: 0, max: 120, onChange: (v2) => {
       setLyricsMarginState(v2);
       setLyricsMargin(v2);
-    } }))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.translation || "Translation" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.lyricsMode || "Lyrics Translation/Romanization:"), /* @__PURE__ */ React.createElement("div", { className: "liquifyRowControls" }, /* @__PURE__ */ React.createElement(
+    } }))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.lyricsCard || "Lyrics Card" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.lyricsCard || "Show Lyrics Card:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.lyricsCard })), /* @__PURE__ */ React.createElement(
+      Toggle,
+      {
+        checked: lyricsCard === "on",
+        onChange: (checked) => {
+          setLyricsCardState(checked ? "on" : "off");
+          setLyricsCardShown(checked);
+        }
+      }
+    )), lyricsCard === "on" && /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.lyricsCardHeight || "Lyrics Card Height:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.lyricsCardHeight })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRowControls" }, /* @__PURE__ */ React.createElement(
+      Select,
+      {
+        value: lyricsCardMode,
+        options: [
+          { value: "default", label: t.lyricsCardHeightOptions?.default || "Default" },
+          { value: "custom", label: t.lyricsCardHeightOptions?.custom || "Custom" },
+          { value: "fit", label: t.lyricsCardHeightOptions?.fit || "Fit to Sidebar" }
+        ],
+        onChange: (v2) => {
+          const mode = v2;
+          setLyricsCardModeState(mode);
+          setLyricsCardHeightMode(mode);
+        }
+      }
+    ))), lyricsCard === "on" && lyricsCardMode === "custom" && /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.lyricsCardCustomHeight || "Custom Card Height (px):"), /* @__PURE__ */ React.createElement(Stepper, { value: lyricsCardHeight, min: LYRICS_CARD_HEIGHT_MIN, max: LYRICS_CARD_HEIGHT_MAX, onChange: (v2) => {
+      setLyricsCardHeightState(v2);
+      setLyricsCardHeight(v2);
+    } }))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.translation || "Translation" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, (t.lyricsMode || "Lyrics Translation/Romanization:").replace("/", "/\u200B")), /* @__PURE__ */ React.createElement("div", { className: "liquifyRowControls" }, /* @__PURE__ */ React.createElement(
       Select,
       {
         value: lyricsMode,
@@ -11001,7 +12026,17 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
         ],
         onChange: applyLyricsMode
       }
-    ))))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-transparent", title: titles.transparent }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.transparentWidth, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.transparentWidth })), /* @__PURE__ */ React.createElement("div", { style: { opacity: unixLike ? 0.5 : 1, pointerEvents: unixLike ? "none" : "auto" } }, /* @__PURE__ */ React.createElement(Stepper, { value: tcW, min: 0, max: 400, onChange: (v2) => applyTransparent(v2, tcH) }))), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.transparentHeight, /* @__PURE__ */ React.createElement(HelpTip, { text: tips.transparentHeight })), /* @__PURE__ */ React.createElement("div", { style: { opacity: unixLike ? 0.5 : 1, pointerEvents: unixLike ? "none" : "auto" } }, /* @__PURE__ */ React.createElement(Stepper, { value: tcH, min: 0, max: 300, onChange: (v2) => applyTransparent(tcW, v2) })))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-config", title: titles.config || "Config" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyConfigBlock" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyConfigHint" }, cfg.hint || "Copy your current Liquify config, or paste one and apply it. Background images aren't included."), /* @__PURE__ */ React.createElement(
+    ))))), IS_WINDOWS && /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-transparent", title: titles.transparent }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.windowsControls || "Windows Window Controls:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.windowsControls })), /* @__PURE__ */ React.createElement(
+      Toggle,
+      {
+        checked: windowControls === "windows",
+        onChange: (checked) => {
+          const v2 = checked ? "windows" : "macos";
+          setWindowControls(v2);
+          applyWindowControls(v2);
+        }
+      }
+    ))), /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-config", title: titles.config || "Config" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyConfigBlock" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyConfigHint" }, cfg.hint || "Copy your current Liquify config, or paste one and apply it. Background images aren't included."), /* @__PURE__ */ React.createElement(
       "textarea",
       {
         className: "liquifyControlSurface liquifyConfigTextarea",
@@ -11116,25 +12151,15 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   // src/settings/index.tsx
   function applySavedGlowSettings() {
     const mode = localStorage.getItem("liquify-glow-mode") || "default";
-    const color = localStorage.getItem("liquify-glow-color") || "#1DB954";
-    if (mode === "custom") applyGlowAccent(color);
+    const color2 = localStorage.getItem("liquify-glow-color") || "#1DB954";
+    if (mode === "custom") applyGlowAccent(color2);
     else resetGlowAccentToDefault();
-  }
-  function applySavedAccentSettings() {
-    const mode = localStorage.getItem("liquify-accent-mode") || "dynamic";
-    const color = localStorage.getItem("liquify-custom-color") || "#1DB954";
-    if (!localStorage.getItem("liquify-accent-mode")) {
-      localStorage.setItem("liquify-accent-mode", "dynamic");
-    }
-    if (mode === "custom") applyAccent2(color);
-    else if (mode === "dynamic") applyDynamicAccent();
-    else resetAccentToDefault();
   }
   function applySavedLayoutSettings() {
     ensureLibraryApplied();
     applySavedBackground();
     ensurePlayerApplied();
-    ensureTransparentControlsApplied();
+    ensureWindowControlsApplied();
     ensureBackgroundAppearanceApplied();
     ensureArtistScrollEffectApplied();
     applySavedPlaylistHeader();
@@ -11147,6 +12172,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     ensureProgressBarRadiusApplied();
     ensureLayoutRadiusApplied();
     ensureThemedLyricsApplied();
+    ensureLyricsCardApplied();
     ensureGlassBlurApplied();
     ensureSidebarBlurApplied();
     ensureFontsApplied();
@@ -11159,7 +12185,7 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
   }
   function applyAllSavedSettings(artistCtrl) {
     applySavedGlowSettings();
-    applySavedAccentSettings();
+    refreshAccent();
     applySavedLayoutSettings();
     installPlayerControlIcons();
     setGlassEnabled(localStorage.getItem("liquify-glass-enabled") !== "off");
@@ -11171,22 +12197,11 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
       "liquifyNscUpdate",
       "liquifyNpvcUpdate",
       "liquifyLyricsModeChange",
-      "liquifyAccentColorParamsChange",
       "liquifyBackgroundChange",
       "liquifyPlaybarCoverRadiusChange"
     ]) {
       window.dispatchEvent(new Event(ev));
     }
-  }
-  function pushDynamicAccent() {
-    const mode = localStorage.getItem("liquify-accent-mode") || "dynamic";
-    if (mode === "dynamic") applyDynamicAccent();
-  }
-  function installDynamicAccentObserver(anyWin) {
-    if (anyWin.liquifyDynamicAccentInstalled) return;
-    anyWin.liquifyDynamicAccentInstalled = true;
-    window.addEventListener("liquifyAccentColorReady", pushDynamicAccent);
-    pushDynamicAccent();
   }
   function registerSettingsModal(artistCtrl) {
     window.showLiquifySettingsMenu = () => {
@@ -11198,51 +12213,805 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     };
   }
   function installFeatureControllers() {
-    installLyricsTranslator();
-    installPlaylistIndicatorVisualizer();
-    installHomeScreenVisualizer();
-    installNextSongCard();
-    installNowPlayingViewCover();
-    installCoverSwipe();
-    installMiniPlayer();
-    installPlayerControlIcons();
-    installShareButtonTransition();
+    const installers = [
+      installLyricsTranslator,
+      installPlaylistIndicatorVisualizer,
+      installHomeScreenVisualizer,
+      installNextSongCard,
+      installNowPlayingViewCover,
+      installCoverSwipe,
+      installCoverFlip,
+      installSharpPlaybarCover,
+      installMiniPlayer,
+      installPlayerControlIcons,
+      installShareButtonTransition,
+      installPlaybarVisualizer,
+      installWindowControlsWatch
+    ];
+    for (const install2 of installers) {
+      try {
+        install2();
+      } catch (e) {
+        console.error("Liquify: " + install2.name + " failed to start", e);
+      }
+    }
   }
   async function startLiquifySettings() {
     const anyWin = window;
     if (anyWin.liquifyStandaloneTsInitialized) return;
     anyWin.liquifyStandaloneTsInitialized = true;
-    await awaitSpicetifyReact();
+    await awaitReact();
     applySavedGlowSettings();
-    applySavedAccentSettings();
     applySavedLayoutSettings();
-    installDynamicAccentObserver(anyWin);
-    installFullscreenWatcher();
     const artistCtrl = installArtistBackgroundController();
     registerSettingsModal(artistCtrl);
     window.liquifyApplyAllSettings = () => applyAllSavedSettings(artistCtrl);
     initLiquifyGearInjection(getTranslation());
     startLiquifyOnboarding();
-    reconcileLiquidLyricsInstall().catch(() => {
-    });
-    await awaitSpicetifyPlayer();
+    await awaitPlayer();
     installFeatureControllers();
+  }
+
+  // src/marketplaceMedia.ts
+  var FRAME = "liquify-readme-media";
+  var MIN_WIDTH = 120;
+  var observer3 = null;
+  var pending = 0;
+  function frame(img) {
+    if (img.parentElement?.classList.contains(FRAME)) return;
+    const apply2 = () => {
+      if (img.parentElement?.classList.contains(FRAME) || img.naturalWidth < MIN_WIDTH) return;
+      const wrap = document.createElement("span");
+      wrap.className = FRAME;
+      img.replaceWith(wrap);
+      wrap.appendChild(img);
+    };
+    if (img.complete) apply2();
+    else img.addEventListener("load", apply2, { once: true });
+  }
+  function scan(readme) {
+    readme.querySelectorAll("img").forEach(frame);
+  }
+  function watch() {
+    observer3?.disconnect();
+    observer3 = null;
+    window.clearTimeout(pending);
+    if (!String(host.Navigation.path).startsWith("/marketplace")) return;
+    let tries = 0;
+    const find = () => {
+      const readme = document.getElementById("marketplace-readme");
+      if (!readme) {
+        if (++tries < 40) pending = window.setTimeout(find, 250);
+        return;
+      }
+      scan(readme);
+      observer3 = new MutationObserver(() => scan(readme));
+      observer3.observe(readme, { childList: true, subtree: true });
+    };
+    find();
+  }
+  function startMarketplaceMedia() {
+    host.Platform?.History?.listen?.(watch);
+    watch();
+  }
+
+  // src/windowControls.ts
+  var isWindows = /Windows/.test(navigator.userAgent);
+  var CONTROL = "sp://messages/v1/container/control";
+  var STATES = { 1: "normal", 2: "maximized", 3: "minimized", 4: "hidden" };
+  var CODES = { normal: 1, maximized: 2, minimized: 3 };
+  var SEEK_STEP = 5e3;
+  var controlSubs = /* @__PURE__ */ new Map();
+  var GLYPHS = {
+    minimize: "M0,5 L10,5",
+    maximize: "M0.5,0.5 L9.5,0.5 L9.5,9.5 L0.5,9.5 Z",
+    restore: "M0.5,2.5 L7.5,2.5 L7.5,9.5 L0.5,9.5 Z M2.5,2.5 L2.5,0.5 L9.5,0.5 L9.5,7.5 L7.5,7.5",
+    close: "M0,0 L10,10 M10,0 L0,10"
+  };
+  var CHECK_ICON = "M15.53 2.47a.75.75 0 0 1 0 1.06L4.907 14.153.47 9.716a.75.75 0 0 1 1.06-1.06l3.377 3.376L14.47 2.47a.75.75 0 0 1 1.06 0z";
+  var MORE_ICON = "M3 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm6.5 0a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM16 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z";
+  var CSS2 = `
+.theme-window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 2147483000;
+  display: flex;
+  height: 64px;
+  color: var(--text-base, #fff);
+  -webkit-app-region: no-drag;
+}
+.theme-window-controls[hidden],
+.theme-window-menu[hidden] {
+  display: none;
+}
+.theme-window-button {
+  width: 46px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  place-items: center;
+  color: inherit;
+  background: transparent;
+  outline: none;
+  transition: background-color 0.15s;
+}
+.theme-window-button:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.theme-window-button:active {
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+.theme-window-button--close:hover {
+  color: #fff;
+  background: #c42b1c;
+}
+.theme-window-button--close:active {
+  color: #fff;
+  background: color-mix(in srgb, #c42b1c 80%, transparent);
+}
+.theme-window-button svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+.main-globalNav-historyButtonsSpacer:has(> .theme-window-menu) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.theme-window-menu-button {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--text-subdued, #b3b3b3);
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.theme-window-menu-button:hover {
+  color: var(--text-base, #fff);
+}
+.theme-window-menu-button svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+`;
+  var LABELS = {
+    en: {
+      menu: "Menu",
+      file: "File",
+      newPlaylist: "New Playlist",
+      newFolder: "New Playlist Folder",
+      privateSession: "Private Session",
+      offlineMode: "Offline Mode",
+      logOut: "Log Out",
+      edit: "Edit",
+      undo: "Undo",
+      redo: "Redo",
+      cut: "Cut",
+      copy: "Copy",
+      paste: "Paste",
+      delete: "Delete",
+      selectAll: "Select All",
+      search: "Search",
+      filter: "Filter",
+      preferences: "Preferences\u2026",
+      view: "View",
+      zoomIn: "Zoom In",
+      zoomOut: "Zoom Out",
+      resetZoom: "Reset Zoom",
+      playback: "Playback",
+      play: "Play",
+      pause: "Pause",
+      next: "Next",
+      previous: "Previous",
+      seekForward: "Seek Forward",
+      seekBackward: "Seek Backward",
+      shuffle: "Shuffle",
+      repeat: "Repeat",
+      volumeUp: "Volume Up",
+      volumeDown: "Volume Down",
+      develop: "Develop",
+      debugWindow: "Show Debug Window",
+      help: "Help",
+      spotifyHelp: "Spotify Help",
+      community: "Spotify Community",
+      account: "Your Account",
+      licensing: "Licensing Information",
+      thirdParty: "Third-party Software",
+      reportIssue: "Report Issue\u2026",
+      about: "About Spotify"
+    },
+    de: {
+      menu: "Men\xFC",
+      file: "Datei",
+      newPlaylist: "Neue Playlist",
+      newFolder: "Neuer Playlist-Ordner",
+      privateSession: "Private Session",
+      offlineMode: "Offline-Modus",
+      logOut: "Abmelden",
+      edit: "Bearbeiten",
+      undo: "R\xFCckg\xE4ngig",
+      redo: "Wiederholen",
+      cut: "Ausschneiden",
+      copy: "Kopieren",
+      paste: "Einf\xFCgen",
+      delete: "L\xF6schen",
+      selectAll: "Alles ausw\xE4hlen",
+      search: "Suchen",
+      filter: "Filtern",
+      preferences: "Einstellungen \u2026",
+      view: "Ansicht",
+      zoomIn: "Vergr\xF6\xDFern",
+      zoomOut: "Verkleinern",
+      resetZoom: "Zoom zur\xFCcksetzen",
+      playback: "Wiedergabe",
+      play: "Abspielen",
+      pause: "Pause",
+      next: "Weiter",
+      previous: "Zur\xFCck",
+      seekForward: "Vorspulen",
+      seekBackward: "Zur\xFCckspulen",
+      shuffle: "Zufallswiedergabe",
+      repeat: "Wiederholen",
+      volumeUp: "Lauter",
+      volumeDown: "Leiser",
+      develop: "Entwickeln",
+      debugWindow: "Debug-Fenster anzeigen",
+      help: "Hilfe",
+      spotifyHelp: "Spotify-Hilfe",
+      community: "Spotify Community",
+      account: "Dein Konto",
+      licensing: "Lizenzinformationen",
+      thirdParty: "Software von Drittanbietern",
+      reportIssue: "Problem melden \u2026",
+      about: "\xDCber Spotify"
+    }
+  };
+  function label(key) {
+    const table = LABELS[String(host.Locale.language || "en").split("-")[0]] || LABELS.en;
+    return table[key] || LABELS.en[key] || key;
+  }
+  function assign(target, key, value) {
+    try {
+      const d2 = Object.getOwnPropertyDescriptor(target, key);
+      if (d2 && !d2.writable && !d2.set) return;
+      target[key] = value;
+    } catch {
+    }
+  }
+  function wrapCosmos() {
+    const w2 = window;
+    const send = w2.sendCosmosRequest;
+    if (typeof send === "function" && !send.__themeControl) {
+      const wrapped = function(args) {
+        const id = send.apply(this, arguments);
+        try {
+          const request2 = args?.persistent && JSON.parse(args.request);
+          if (request2?.uri === CONTROL) {
+            const body = request2.body ? JSON.parse(request2.body) : {};
+            controlSubs.set(id, { type: body?.type, onSuccess: args.onSuccess });
+          }
+        } catch {
+        }
+        return id;
+      };
+      wrapped.__themeControl = true;
+      assign(w2, "sendCosmosRequest", wrapped);
+    }
+    const cancel = w2.cancelCosmosRequest;
+    if (typeof cancel === "function" && !cancel.__themeControl) {
+      const wrapped = function(id) {
+        controlSubs.delete(id);
+        return cancel.apply(this, arguments);
+      };
+      wrapped.__themeControl = true;
+      assign(w2, "cancelCosmosRequest", wrapped);
+    }
+  }
+  if (isWindows) wrapCosmos();
+  function sendControl(type) {
+    const response = JSON.stringify({ status: 200, headers: {}, body: JSON.stringify({ type }) });
+    let reached = 0;
+    controlSubs.forEach((sub) => {
+      if (sub.type && sub.type !== type) return;
+      reached++;
+      try {
+        sub.onSuccess(response);
+      } catch (error) {
+        console.error(error);
+      }
+    });
+    return reached;
+  }
+  var reduxStore = null;
+  function findStore() {
+    if (reduxStore) return reduxStore;
+    const root = document.getElementById("main");
+    let start3 = null;
+    if (root) {
+      for (const key in root) if (key.startsWith("__reactContainer$")) start3 = root[key];
+    }
+    const stack = [start3];
+    for (let count = 0; stack.length && count < 2e5; count++) {
+      const fiber = stack.pop();
+      if (!fiber) continue;
+      const props = fiber.memoizedProps;
+      const store = props?.store || props?.value?.store;
+      if (typeof store?.dispatch === "function" && typeof store?.getState === "function") return reduxStore = store;
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+    }
+    return null;
+  }
+  var isEditable = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA)$/.test(el.tagName));
+  var shortcut = (combo) => () => host.Mousetrap?.trigger(combo);
+  var dispatch = (type) => () => findStore()?.dispatch({ type });
+  function edit(command, combo) {
+    return () => {
+      if (isEditable(document.activeElement)) {
+        if (command === "paste") {
+          navigator.clipboard?.readText().then((text) => document.execCommand("insertText", false, text), () => {
+          });
+        } else {
+          document.execCommand(command);
+        }
+      } else if (combo) {
+        host.Mousetrap?.trigger(combo);
+      }
+    };
+  }
+  function focusSearch() {
+    const input = document.querySelector('input.main-topBar-searchBar, form[role="search"] input, [data-testid="search-input"]');
+    if (!input) return void host.Navigation.go("/search");
+    input.focus();
+    input.select();
+  }
+  var DIRECT = {
+    create_new_playlist: shortcut("alt+shift+p"),
+    create_new_folder: shortcut("mod+alt+shift+p"),
+    logout: shortcut("alt+shift+f6"),
+    undo: edit("undo"),
+    redo: edit("redo"),
+    cut: edit("cut", "meta+x"),
+    copy: edit("copy", "meta+c"),
+    paste: edit("paste"),
+    delete: edit("delete", "del"),
+    select_all: edit("selectAll", "mod+a"),
+    filter: shortcut("mod+f"),
+    show_search: focusSearch,
+    show_preferences: () => host.Navigation.go("/preferences"),
+    show_help: () => window.open("https://support.spotify.com/"),
+    show_community: () => window.open("https://community.spotify.com/"),
+    show_account: () => window.open("https://www.spotify.com/account/overview/"),
+    show_licensing_information: () => window.open("https://www.spotify.com/legal/"),
+    show_licenses: dispatch("SHOW_LICENSES_MODAL"),
+    show_report_issue: dispatch("SHOW_REPORT_ISSUE_MODAL"),
+    show_about: dispatch("SHOW_ABOUT_SPOTIFY_MODAL")
+  };
+  var NEEDS_STORE = /* @__PURE__ */ new Set(["show_licenses", "show_report_issue", "show_about"]);
+  function hasControl(type) {
+    for (const sub of controlSubs.values()) if (sub.type === type) return true;
+    return false;
+  }
+  var state = "normal";
+  var custom = false;
+  var spotifyShows = true;
+  var element = null;
+  var nativeApi = null;
+  var nativeSet = null;
+  var uiClient = null;
+  var nativeTitlebar = null;
+  var titlebarHeight = 64;
+  var windowClient = () => host.Platform?.FocusMainWindowAPI?._windowStateClient;
+  function setState(code) {
+    const client = windowClient();
+    return client ? client.setWindowState({ state: code }) : Promise.resolve();
+  }
+  var Window = {
+    minimize: () => setState(CODES.minimized),
+    toggleMaximize: () => setState(state === "maximized" ? CODES.normal : CODES.maximized),
+    close: () => windowClient()?.closeWindow({})
+  };
+  function button(kind, text, onClick) {
+    const b2 = document.createElement("button");
+    b2.type = "button";
+    b2.className = `theme-window-button theme-window-button--${kind}`;
+    b2.setAttribute("aria-label", text);
+    b2.tabIndex = -1;
+    b2.innerHTML = `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="${GLYPHS[kind]}"/></svg>`;
+    b2.addEventListener("click", onClick);
+    return b2;
+  }
+  function render2() {
+    if (!element) {
+      const style = document.createElement("style");
+      style.id = "theme-window-controls-style";
+      style.textContent = CSS2;
+      document.head.insertBefore(style, document.head.firstChild);
+      element = document.createElement("div");
+      element.className = "theme-window-controls";
+      element.append(
+        button("minimize", "Minimize", Window.minimize),
+        button("maximize", "Maximize", Window.toggleMaximize),
+        button("close", "Close", Window.close)
+      );
+      document.body.appendChild(element);
+    }
+    const max = element.querySelector(".theme-window-button--maximize, .theme-window-button--restore");
+    const maximized = state === "maximized";
+    max.className = `theme-window-button theme-window-button--${maximized ? "restore" : "maximize"}`;
+    max.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+    max.querySelector("path").setAttribute("d", maximized ? GLYPHS.restore : GLYPHS.maximize);
+    element.hidden = !spotifyShows || document.fullscreenElement !== null;
+    showMenu();
+    placeMenu();
+  }
+  var privateSession = false;
+  var forcedOffline = false;
+  var focusBeforeMenu = null;
+  var connectivity = () => host.Platform?.OfflineAPI?._events?._connectivityPolicy;
+  function watchMenuState() {
+    const privacy = host.Platform?.PrivateSessionAPI;
+    if (typeof privacy?.subscribeToPrivateSession === "function") {
+      privacy.subscribeToPrivateSession((on) => {
+        privateSession = !!on;
+      });
+    }
+    const policy = connectivity();
+    if (typeof policy?.subState === "function") {
+      policy.subState({}, (s2) => {
+        forcedOffline = !!s2 && s2.status === "forced_offline";
+      });
+    }
+  }
+  function run(action) {
+    const focus = focusBeforeMenu;
+    setTimeout(() => {
+      if (focus?.isConnected && typeof focus.focus === "function") focus.focus({ preventScroll: true });
+      try {
+        action();
+      } catch (error) {
+        console.error(error);
+      }
+    }, 0);
+  }
+  function icon(path, size = 16) {
+    const h2 = host.React.createElement;
+    return h2("svg", { viewBox: "0 0 16 16", width: size, height: size, fill: "currentColor", "aria-hidden": true }, h2("path", { d: path }));
+  }
+  function MenuContent() {
+    const h2 = host.React.createElement;
+    const C2 = host.Components;
+    const P = host.Platform;
+    const Player2 = host.Player;
+    const item = (key, onSelect, options = {}) => h2(
+      C2.MenuItem,
+      {
+        key,
+        role: "menuitem",
+        disabled: !!options.disabled,
+        divider: options.divider,
+        textValue: label(options.label || key),
+        trailingIcon: options.checked ? icon(CHECK_ICON) : void 0,
+        onClick: () => run(onSelect)
+      },
+      label(options.label || key)
+    );
+    const control2 = (key, type, options = {}) => {
+      if (hasControl(type)) return item(key, () => sendControl(type), options);
+      const direct = DIRECT[type];
+      if (NEEDS_STORE.has(type) && !findStore()) return null;
+      return direct ? item(key, direct, options) : null;
+    };
+    const submenu = (key, children) => {
+      const visible = children.filter(Boolean);
+      if (!visible.length) return null;
+      if (visible[0].props?.divider === "before") visible[0] = host.React.cloneElement(visible[0], { divider: void 0 });
+      return h2(
+        C2.SubMenuItem,
+        { key, displayText: label(key), depth: 1, placement: "right-start", onOpenChange: () => {
+        }, onClick: () => {
+        } },
+        visible
+      );
+    };
+    const zoom = P.ZoomAPI;
+    const policy = connectivity();
+    const repeat = Player2.repeat;
+    return h2(
+      C2.Menu,
+      null,
+      submenu("file", [
+        control2("newPlaylist", "create_new_playlist"),
+        control2("newFolder", "create_new_folder"),
+        P.PrivateSessionAPI && item("privateSession", () => P.PrivateSessionAPI.setPrivateSession(!privateSession), { checked: privateSession, divider: "before" }),
+        policy && item("offlineMode", () => policy.setForceOffline({ forceOffline: !forcedOffline }), { checked: forcedOffline }),
+        control2("logOut", "logout", { divider: "before" })
+      ]),
+      submenu("edit", [
+        control2("undo", "undo"),
+        control2("redo", "redo"),
+        control2("cut", "cut", { divider: "before" }),
+        control2("copy", "copy"),
+        control2("paste", "paste"),
+        control2("delete", "delete"),
+        control2("selectAll", "select_all", { divider: "before" }),
+        control2("search", "show_search"),
+        control2("filter", "filter"),
+        control2("preferences", "show_preferences", { divider: "before" })
+      ]),
+      zoom && submenu("view", [
+        item("zoomIn", () => zoom.zoomIn()),
+        item("zoomOut", () => zoom.zoomOut()),
+        item("resetZoom", () => zoom.setZoomLevel(0))
+      ]),
+      submenu("playback", [
+        item("play", () => Player2.toggle(), { label: Player2.isPlaying ? "pause" : "play" }),
+        item("next", () => Player2.next()),
+        item("previous", () => Player2.previous()),
+        item("seekForward", () => Player2.seekBy(SEEK_STEP), { divider: "before" }),
+        item("seekBackward", () => Player2.seekBy(-SEEK_STEP)),
+        item("shuffle", () => Player2.setShuffle(!Player2.shuffle), { checked: Player2.shuffle, divider: "before" }),
+        item("repeat", () => Player2.setRepeat(repeat === "off" ? "context" : repeat === "context" ? "track" : "off"), { checked: repeat !== "off" }),
+        item("volumeUp", () => Player2.volumeUp(), { divider: "before" }),
+        item("volumeDown", () => Player2.volumeDown())
+      ]),
+      P.isDeveloperMode && submenu("develop", [control2("debugWindow", "show_debug_window")]),
+      submenu("help", [
+        control2("spotifyHelp", "show_help"),
+        control2("community", "show_community"),
+        control2("account", "show_account"),
+        control2("licensing", "show_licensing_information", { divider: "before" }),
+        control2("thirdParty", "show_licenses"),
+        control2("reportIssue", "show_report_issue", { divider: "before" }),
+        control2("about", "show_about")
+      ])
+    );
+  }
+  function AppMenu() {
+    const h2 = host.React.createElement;
+    return h2(
+      host.Components.ContextMenu,
+      { trigger: "click", action: "toggle", placement: "bottom-start", offset: [0, 8], menu: h2(MenuContent) },
+      (isOpen, toggle, ref) => h2(
+        "button",
+        {
+          ref,
+          type: "button",
+          className: "theme-window-menu-button",
+          "aria-label": label("menu"),
+          "aria-expanded": !!isOpen,
+          onPointerDown: () => {
+            focusBeforeMenu = document.activeElement;
+          },
+          onClick: (event) => toggle(event)
+        },
+        icon(MORE_ICON, 20)
+      )
+    );
+  }
+  var menuHost = null;
+  var menuMounted = false;
+  function fiberOf(node) {
+    if (!node) return null;
+    for (const key in node) if (key.startsWith("__reactFiber$")) return node[key];
+    return null;
+  }
+  function withSpotifyContexts(anchor, element2) {
+    const React2 = host.React;
+    let fiber = fiberOf(anchor) || fiberOf(anchor.querySelector("*"));
+    for (let i2 = 0; fiber && i2 < 2e3; i2++, fiber = fiber.return) {
+      const type = fiber.type;
+      if (type?._context && fiber.memoizedProps && "value" in fiber.memoizedProps) {
+        element2 = React2.createElement(type._context.Provider, { value: fiber.memoizedProps.value }, element2);
+      }
+    }
+    return element2;
+  }
+  function mount2(target, anchor) {
+    const ReactDOM2 = host.ReactDOM;
+    const node = withSpotifyContexts(anchor, host.React.createElement(AppMenu));
+    if (typeof ReactDOM2.createRoot === "function") ReactDOM2.createRoot(target).render(node);
+    else ReactDOM2.render(node, target);
+  }
+  function placeMenu() {
+    if (!menuHost) return;
+    const spacer = document.querySelector(".main-globalNav-historyButtonsSpacer");
+    if (spacer && menuHost.parentNode !== spacer) spacer.appendChild(menuHost);
+    if (spacer && !menuMounted) {
+      mount2(menuHost, spacer);
+      menuMounted = true;
+    }
+    menuHost.hidden = !spotifyShows || document.fullscreenElement !== null;
+  }
+  function menuReady() {
+    const C2 = host.Components;
+    return !!(host.React && host.ReactDOM && C2.ContextMenu && C2.Menu && C2.MenuItem && C2.SubMenuItem);
+  }
+  function showMenu() {
+    if (menuHost || !menuReady()) return;
+    menuHost = document.createElement("div");
+    menuHost.className = "theme-window-menu";
+    watchMenuState();
+    let scheduled = false;
+    new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        placeMenu();
+      });
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+  function syncTitlebar() {
+    nativeTitlebar?.call(uiClient, { height: custom ? 1 : titlebarHeight }).catch(() => {
+    });
+  }
+  function enable() {
+    if (custom || !nativeSet) return;
+    custom = true;
+    nativeSet.call(nativeApi, false);
+    syncTitlebar();
+    render2();
+  }
+  function startWindowControls() {
+    if (!isWindows) return;
+    nativeApi = host.Platform?.NativeAPI || null;
+    const proto = nativeApi && Object.getPrototypeOf(nativeApi);
+    if (typeof proto?.setWindowButtonsVisibility === "function") {
+      nativeSet = proto.setWindowButtonsVisibility;
+      proto.setWindowButtonsVisibility = function(show) {
+        spotifyShows = !!show;
+        if (custom) {
+          render2();
+          return Promise.resolve();
+        }
+        return nativeSet.call(this, show);
+      };
+    }
+    uiClient = nativeApi?._updateUiClient;
+    const uiProto = uiClient && Object.getPrototypeOf(uiClient);
+    if (typeof uiProto?.updateTitlebarHeight === "function") {
+      nativeTitlebar = uiProto.updateTitlebarHeight;
+      uiProto.updateTitlebarHeight = function(request2) {
+        if (typeof request2?.height === "number") titlebarHeight = request2.height;
+        if (custom) return nativeTitlebar.call(this, { ...request2, height: 1 });
+        return nativeTitlebar.apply(this, arguments);
+      };
+    }
+    document.addEventListener("fullscreenchange", () => {
+      if (!custom) return;
+      render2();
+      for (const ms of [0, 300, 1e3]) setTimeout(() => custom && nativeSet?.call(nativeApi, false), ms);
+    });
+    const client = windowClient();
+    if (client) {
+      const take = (message) => {
+        const next = STATES[message?.state];
+        if (next && next !== state) {
+          state = next;
+          if (custom) render2();
+        }
+      };
+      client.getWindowState({}).then(take, () => {
+      });
+      client.subscribeWindowState({}, take);
+    }
+    enable();
   }
 
   // src/theme.ts
   var GLASS_TARGETS = [
-    { selector: ".main-topBar-background" }
+    { selector: ".Root__now-playing-bar", blur: "var(--liquify-playbar-blur, var(--liquify-glass-blur, 2px))" },
+    { selector: ".view-homeShortcutsGrid-shortcut" },
+    { selector: ".Root__globalNav .main-globalNav-navLink" },
+    { selector: ".main-globalNav-searchInputContainer .main-topBar-searchBar" },
+    { selector: ".custom-navlink" },
+    { selector: ".spicetify-popup-container", blur: 5, brightness: 0.8 },
+    { selector: ".marketplace-header" },
+    { selector: ".main-userWidget-box" },
+    { selector: ".Root__globalNav .main-actionButtons-button" },
+    { selector: "html:not(.liquify-windows-controls) .theme-window-controls" },
+    { selector: ".ATzSlFakPhgCcp6m2wgQ", blur: 5 },
+    { selector: ".NknVk8hYvXI6ovbE8Zj0.YWvtYcp4OVsd4WMPoZOq" },
+    { selector: ".iHJ6_yPvPOWhaNcXElNZ" },
+    { selector: ".tMptdCSOI4gCghRCF74n" },
+    { selector: ".main-nowPlayingView-headerContainerV2" },
+    { selector: ".main-trackInfo-name" },
+    { selector: "dialog" },
+    { selector: ".main-entityHeader-container" },
+    { selector: ".main-actionBar-ActionBar" },
+    { selector: ".main-trackList-trackListRow.cBaCr8a86htxgcL815Aw" },
+    { selector: ".search-searchCategory-carouselButton" },
+    { selector: "button:is(.e-10860-legacy-button, .e-101040-legacy-button):is(.e-10860-legacy-button-tertiary, .e-101040-legacy-button-tertiary):is(.e-10860-overflow-wrap-anywhere, .e-101040-overflow-wrap-anywhere).encore-text-body-small-bold:is(.e-10860-legacy-button--small, .e-101040-legacy-button--small):is(.e-10860-button-tertiary--small, .e-101040-button-tertiary--small):is(.e-10860-button--trailing, .e-101040-button--trailing):is(.e-10860-button-tertiary--condensed, .e-101040-button-tertiary--condensed):is(.e-10860-button-tertiary--text-subdued, .e-101040-button-tertiary--text-subdued).encore-internal-color-text-subdued" },
+    { selector: ".x-filterBox-expandButton" },
+    { selector: ".webE_oBiKCems7iUXKoY" },
+    { selector: ".a7WUeqPLkgxululXtIps" },
+    { selector: ":is(.e-10860-legacy-box--tinted, .e-101040-legacy-box--tinted)" },
+    { selector: ".main-topBar-background" },
+    { selector: ".main-trackList-trackListHeader" },
+    { selector: "._dSZi9FspmLr7uYOFgbw" },
+    { selector: ".ZtJJZN4FTrmJXqmPQIxg" },
+    { selector: ".F8ysIAxyph0ZFOf51Aea" },
+    { selector: ".main-nowPlayingView-headerContainer" },
+    { selector: ".p_QEpDEAPtCBkfWFnS48" },
+    { selector: ".DspQQQupKbehxUTv0rNz" },
+    { selector: ".Xs0TpmfYo5kN8xJh8lOF" },
+    { selector: ".os-scrollbar-handle " },
+    { selector: ".ja7i2XcswNyik1EeH7ET" },
+    { selector: ".DrCaHsTcp0RuF3H4DVPK" },
+    { selector: ".e6ssqE0uX8qNAFRRz8rV" },
+    { selector: ".WLAk85ZDVJOveF8S8x2S" },
+    { selector: ".hyx5YFpEioNNx7WSUJog.Y3tEwOHQVPkiKzpfHoG4" },
+    { selector: ".main-home-filterChipsSection" },
+    { selector: ".main-playlistEditDetailsModal-container" },
+    { selector: ".H2O2Tw1x9d3OSDwJ3yU6" },
+    { selector: ".main-playlistEditDetailsModal-imageDropDownButton" },
+    { selector: ".main-contextMenu-tippy" },
+    { selector: ".AN_Jg5L5weM0cDia6BJV" },
+    { selector: ".xcQ3g_bmLuka2NNL_v1v" },
+    { selector: ".qLRCOUHINaVfhHXdVtNi" },
+    { selector: ".D8uRyOobEAEuRXg_R43p" },
+    { selector: ".hoL3XVhjiRp6WjlHfhO4" },
+    { selector: ".x-settings-section" },
+    { selector: ".ZktgtTnbxRLefXbWsjBF.PxICDjgS7e2cXgG9rdoQ .Rk7hjr6LsJqpTTAooDAq" },
+    { selector: ".Root__cinema-view", blur: 10 },
+    { selector: ".LayvZgU4ToYAIUl3mdij" },
+    { selector: ".yhXdEOJON0Yn6rcHRSAF" },
+    { selector: ".b6DihOCSnT4Ac0oUxL43" },
+    { selector: "._ZnH9lmh923t4tl8cMA3" },
+    { selector: ":is(.e-10860-legacy-box, .e-101040-legacy-box):is(.e-10860-legacy-box--naked, .e-101040-legacy-box--naked):is(.e-10860-legacy-box--interactive, .e-101040-legacy-box--interactive):is(.e-10860-legacy-box--padding-block-start-custom, .e-101040-legacy-box--padding-block-start-custom):is(.e-10860-legacy-box--padding-block-end-custom, .e-101040-legacy-box--padding-block-end-custom):is(.e-10860-legacy-box--hover-custom, .e-101040-legacy-box--hover-custom):is(.e-10860-legacy-box--min-size, .e-101040-legacy-box--min-size):is(.e-10860-legacy-list-row, .e-101040-legacy-list-row):is(.e-10860-legacy-list-row--wide, .e-101040-legacy-list-row--wide):is(.e-10860-legacy-list-row--has-leading, .e-101040-legacy-list-row--has-leading):is(.e-10860-legacy-list-row--has-body-footer, .e-101040-legacy-list-row--has-body-footer):is(.e-10860-legacy-list-row--custom-gap, .e-101040-legacy-list-row--custom-gap)" },
+    { selector: ".MEYLEPWYu5Yn7M2gSgux" },
+    { selector: ".VYIT75i3BXtKa8g_vicQ" },
+    { selector: ".Oqk00Bep1PZJJRqwUq49" },
+    { selector: ".main-nowPlayingView-section.H8_cDjI80KYRYc3pEnDU" },
+    { selector: ".fXD0Nh4ROJ5nTRlBkxvf button" },
+    { selector: ".k6Eemhh4yu2n5Hcr1bXX" },
+    { selector: ".O0RUL0ImkRrkZCAdt4mN" },
+    { selector: ".zgG9WSeiO4h0v5UlYPDD" },
+    { selector: ".artist-artistDiscography-topBar" },
+    { selector: ".liquifySettingsPanel", blur: 5, brightness: 0.8 },
+    { selector: ".liquifySelectMenu", brightness: 0.8 },
+    { selector: ".liquifySectionNavScrollBtn" },
+    { selector: "#liquify-next-song-card", blur: "var(--liquify-nsc-blur, 5px)" },
+    { selector: ".yp9K_GG6MgsoxKPtPMPE", blur: 5, brightness: 0.8, before: true },
+    { selector: ".w3ZKsZqmWIEYbad3RN9N", blur: 5, brightness: 0.8, before: true },
+    { selector: ".xBwudyWl0JKIQLuT1MCd", blur: 5, brightness: 0.8, before: true },
+    { selector: ".ixNu7Kll1pUsSiCYy539" },
+    { selector: ".main-gridContainer-homepageContent > section" },
+    { selector: ".main-shelf-shelf" },
+    { selector: ".main-nowPlayingView-musicVideo" },
+    { selector: ":is(.e-10860-legacy-box--elevated, .e-101040-legacy-box--elevated)" },
+    { selector: ":is(.e-10860-legacy-overlay, .e-101040-legacy-overlay)" },
+    { selector: ".R5e9_rCQqwmRORBEBLgO" }
   ];
-  function start() {
+  function boot() {
     installGlassDevtools();
     applyGlass(GLASS_TARGETS);
     startBackground();
     startPopupBounce();
-    startLiquifySettings();
+    startMarketplaceMedia();
+    startWindowControls();
+    void startLiquifySettings();
   }
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", start, { once: true });
-  } else {
-    start();
+  function start2() {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
+    else boot();
   }
+
+  // src/spicetify-entry.js
+  whenHostReady().then(() => start2());
 })();

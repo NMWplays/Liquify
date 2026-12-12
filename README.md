@@ -1,7 +1,7 @@
-<h1 align="center"> ✨ Liquify Theme Spicetify ✨ </h1>
+<h1 align="center"> ✨ Liquify Theme for Spicetify ✨ </h1>
 
 <p align="center">
-  <b>A modern, rounded and liquified theme for spicetify</b><br>
+  <b>A modern, rounded and liquified theme for Spicetify</b><br>
 </p>
 
 ## Contents
@@ -9,17 +9,19 @@
 <!-- toc -->
 
 - [Introduction](#introduction)
+- [Installation](#installation)
 - [Theme screenshots](#theme-screenshots)
 - [Features](#features)
+- [Building from source](#building-from-source)
 <!-- tocstop -->
 
 ## Introduction
 
-**Liquify** - is a glassmorphic Spicetify theme for Spotify featuring a modern, luminous interface and smooth animations.
+**Liquify** - is a liquid glass Spicetify theme for Spotify featuring a modern, luminous interface and smooth animations.
 
 Liquify is inspired by [Glassify](https://github.com/sanoojes/spicetify-glassify) from [Sanoojes](https://github.com/sanoojes).
 
-If your transparent controls don’t look fully transparent — for example when zooming in on Spotify — you can easily change the width and height of them in the Glowify Settings to make them fully transparent again.
+On Windows, the window buttons are macOS-style. Prefer the Windows ones? You can switch them on in the Liquify Settings.
 
 If you like the theme, consider starring the repository on GitHub! ⭐
 
@@ -28,6 +30,10 @@ If you like the theme, consider starring the repository on GitHub! ⭐
 <a href="https://discord.gg/QRMnrgjhvq" target="_blank">
   <img src="discord-icon.png" alt="Discord-server-link" width="64" />
 </a>
+
+## Installation
+
+Open the **Spicetify Marketplace**, search for **Liquify** and install it. On the first start, a short tour shows you around the Liquify Settings and offers to install Liquid Lyrics.
 
 ## Theme screenshots
 
@@ -57,11 +63,27 @@ If you like the theme, consider starring the repository on GitHub! ⭐
 
 **Liquify offers:**
 
-- Many customization options
--  `Beatiful Lyrics`, `Spicy Lyrics` and `Lucid Lyrics` are supported by default
-- Beautiful dynamic colors (Just enable dynamic button colors in the settings and your good to go)
-- Modern, rounded UI
+- Liquid glass with real refraction, rounded and modern UI
+- Many customization options in the Liquify Settings
+- Beautiful dynamic colors, taken from the cover or your background
+- Animated backgrounds, your own images or URLs as background
+- Vinyl cover art, cover flip and cover swipe animations, a floating player and a next song card
+- [Liquid Lyrics](https://github.com/NMWplays/Liquid-Lyrics), the official lyrics extension for Liquify
 - And much more!
+
+## Building from source
+
+```sh
+npm install
+npm run build
+```
+
+`src/` builds into `dist/theme.js`. `user.css` holds the static styles and is not built. `npm run deploy` builds and copies `theme.js`, `user.css` and `color.ini` into Spicetify's `Themes/Liquify` folder. Select it once with:
+
+```sh
+spicetify config current_theme Liquify color_scheme Base
+spicetify apply
+```
 
 ## Credits
 
@@ -69,4 +91,4 @@ Created by NMW.
 
 ## License
 
-This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the LICENSE file for details.
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the [LICENSE](LICENSE.txt) file for details.
