@@ -354,7 +354,7 @@
       const bright = target.brightness != null ? ` brightness(${target.brightness})` : "";
       const blur = typeof target.blur === "number" ? `${target.blur}px` : target.blur ?? "var(--liquify-glass-blur, 2px)";
       css += `html:root.${FULL_CLASS} :is(${target.selector}){backdrop-filter:var(--liquify-lens, url(#${DEFAULT_FILTER_ID})) blur(${blur})${bright} !important;}`;
-      added.push(target.selector);
+      added.push(target.track && isValidSelector(target.track) ? target.track : target.selector);
     }
     if (!added.length) return;
     let style = document.getElementById(EXTERNAL_STYLE_ID);
