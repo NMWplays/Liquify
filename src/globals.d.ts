@@ -10,6 +10,7 @@ interface LiquifyGlassControls {
   disable(): void;
   toggle(): void;
   readonly enabled: boolean;
+  lens(targets: { selector: string; blur?: number | string; brightness?: number }[]): void;
 }
 
 interface Window {

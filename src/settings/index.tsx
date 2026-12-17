@@ -39,6 +39,7 @@ import { installPlaybarVisualizer } from './features/playbarVisualizer';
 import { installWindowControlsWatch } from './features/windowControls';
 import { initLiquifyGearInjection } from './gear';
 import { setGlassEnabled } from '../glassSurface';
+import { syncGlassLens } from '../glassLens';
 import { getTranslation } from './i18n/translations';
 import { openSettingsModal } from './modal';
 import { awaitReact, awaitPlayer } from './runtime/reactRuntime';
@@ -86,6 +87,7 @@ function applyAllSavedSettings(artistCtrl: any): void {
   applySavedLayoutSettings();
   installPlayerControlIcons();
   setGlassEnabled(localStorage.getItem('liquify-glass-enabled') !== 'off');
+  syncGlassLens();
   try { artistCtrl?.setMode?.(localStorage.getItem('liquify-artist-bg-mode') || 'theme'); } catch {}
   for (const ev of [
     'liquifyNscUpdate',

@@ -14,7 +14,7 @@ const START_CLASS = 'liquify-popup-bouncing--start';
 const RUN_CLASS = 'liquify-popup-bouncing--run';
 const CLONE_CLASS = 'liquify-popup-clone';
 
-const POPUP_SELECTOR = '.yp9K_GG6MgsoxKPtPMPE, .w3ZKsZqmWIEYbad3RN9N, .xBwudyWl0JKIQLuT1MCd, .ATzSlFakPhgCcp6m2wgQ';
+const POPUP_SELECTOR = '.yp9K_GG6MgsoxKPtPMPE, .w3ZKsZqmWIEYbad3RN9N:not(.e-101111-menu), .xBwudyWl0JKIQLuT1MCd, .ATzSlFakPhgCcp6m2wgQ, div:has(> .e-101111-menu)';
 
 const SIZE_CONTAINED = '[data-scroll-size-contained]';
 

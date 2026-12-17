@@ -159,6 +159,7 @@ export const settingsCopy: any = {
 
   ui: {
     performanceMode: "Performance Mode:",
+    fullGlass: "Full Glass Effect:",
     popupBounce: "Popup Bounce:",
     newHomescreenLayout: "Use New Homescreen Layout:",
     glassBlur: "Glass Blur (px):",
@@ -232,6 +233,7 @@ export const settingsCopy: any = {
     artistScrollBlur: "Blur of the artist header image as you scroll down the page.",
     artistScrollBrightness: "Brightness of the artist header image as you scroll down the page.",
     performanceMode: "Turns off the SVG liquid-glass refraction and uses a plain blur instead - lighter on the GPU.",
+    fullGlass: "Refracts and reflects on all four edges with curved glass, instead of only on one or two. Needs more performance.",
     language: "Follow Spotify uses whatever language the app is set to; Custom pins the panel to one you pick.",
     vinyl: "Turns the cover art into a spinning record. It holds its angle while playback is paused.",
     glassBlur: "Backdrop blur strength behind the liquid-glass surfaces.",
@@ -345,7 +347,7 @@ const liquifyTranslations: Record<string, any> = {
     subSections: { performanceGlass: "Performance & Glass", animations: "Animationen", homescreen: "Startseite", borderRadius: "Rundungen", sizeShape: "Größe & Form", progressVolume: "Fortschritts- & Lautstärkeleiste", coverArt: "Cover-Art", modes: "Modi", styling: "Styling", translation: "Übersetzung", kawarp: "Animierter Hintergrund", sidebars: "Seitenleisten", typography: "Typografie", vinyl: "Vinyl Cover Art" },
     config: { hint: "Kopiere deine aktuelle Liquify-Konfiguration zum Sichern oder Teilen, oder füge eine ein und wende sie an. Eigene Hintergrundbilder sind nicht enthalten.", copy: "Kopieren", reload: "Aktuelle laden", apply: "Einfügen & Anwenden", copied: "In die Zwischenablage kopiert.", copyFailed: "Kopieren fehlgeschlagen - markiere den Text und kopiere ihn manuell.", invalid: "Ungültige Konfiguration." },
     dropdown: { default: "Standard", custom: "Benutzerdefiniert", dynamic: "Dynamisch", animated: "Animiert", playlist: "Playlist", theme: "Theme", none: "Keine", show: "Anzeigen", hide: "Ausblenden", on: "An", off: "Aus", url: "URL", backgroundSource: "Hintergrund", songCover: "Song-Cover", engineKawarp: "Kawarp (WebGL)", engineTiles: "Klassisch" },
-    ui: { performanceMode: "Performance-Modus:", popupBounce: "Popup-Bounce:", newHomescreenLayout: "Neues Startseiten-Layout verwenden:", glassBlur: "Glass-Unschärfe (px):", backdropBlur: "Backdrop-Unschärfe (px):", leftSidebarRadius: "Rundung der linken Seitenleiste (px):", mainViewRadius: "Rundung der Hauptansicht (px):", rightSidebarRadius: "Rundung der rechten Seitenleiste (px):", leftSidebarBlur: "Hinter linker Seitenleiste weichzeichnen:", leftSidebarBlurAmount: "Unschärfe linke Seitenleiste (px):", bodyFont: "Fließtext-Schrift:", headingFont: "Überschriften-Schrift:", rightSidebarBlur: "Hinter rechter Seitenleiste weichzeichnen:", rightSidebarBlurAmount: "Unschärfe rechte Seitenleiste (px):", localFilesTransparent: "Lokale Dateien transparent:" },
+    ui: { performanceMode: "Performance-Modus:", fullGlass: "Vollständiger Glaseffekt:", popupBounce: "Popup-Bounce:", newHomescreenLayout: "Neues Startseiten-Layout verwenden:", glassBlur: "Glass-Unschärfe (px):", backdropBlur: "Backdrop-Unschärfe (px):", leftSidebarRadius: "Rundung der linken Seitenleiste (px):", mainViewRadius: "Rundung der Hauptansicht (px):", rightSidebarRadius: "Rundung der rechten Seitenleiste (px):", leftSidebarBlur: "Hinter linker Seitenleiste weichzeichnen:", leftSidebarBlurAmount: "Unschärfe linke Seitenleiste (px):", bodyFont: "Fließtext-Schrift:", headingFont: "Überschriften-Schrift:", rightSidebarBlur: "Hinter rechter Seitenleiste weichzeichnen:", rightSidebarBlurAmount: "Unschärfe rechte Seitenleiste (px):", localFilesTransparent: "Lokale Dateien transparent:" },
     canvasCoverArt: { mode: "Cover-Art beim Tracknamen:", off: "Aus", trackInfo: "Neben Track-Info", outsideTrackInfo: "Außerhalb der Track-Info", overCanvas: "Über Canvas", showAlways: "Immer anzeigen:", yes: "Ja", no: "Nein", blur: "Unschärfe (px):" },
     comfyCoverArt: { enabled: "Comfy Cover Art:", width: "Breite (px):", height: "Höhe (px):", marginBottom: "Unterer Abstand (px):", marginLeft: "Linker Abstand (px):" },
     nextSongCard: { show: "Nächste-Song-Karte anzeigen:", position: "Horizontale Position", cardHeight: "Kartenhöhe (px):", cardMaxWidth: "Max. Kartenbreite (px):", gap: "Abstand zwischen Bild und Text (px):", coverSize: "Cover-Größe (px):", hPad: "Horizontaler Innenabstand (px):", vPad: "Vertikaler Innenabstand (px):", gapToPlayer: "Abstand zum Player (px):", borderRadius: "Rundung (px):", coverBorderRadius: "Cover-Rundung (px):", left: "Links", right: "Rechts" },
@@ -368,6 +370,7 @@ const liquifyTranslations: Record<string, any> = {
       artistScrollBlur: "Unschärfe des Künstler-Headerbilds beim Scrollen nach unten.",
       artistScrollBrightness: "Helligkeit des Künstler-Headerbilds beim Scrollen nach unten.",
       performanceMode: "Schaltet die SVG-Liquid-Glass-Brechung aus und nutzt stattdessen einfache Unschärfe - leichter für die GPU.",
+      fullGlass: "Bricht und spiegelt an allen vier Kanten mit gekrümmtem Glas statt nur an ein bis zwei. Braucht mehr Leistung.",
       glassBlur: "Backdrop-Unschärfe hinter Liquid-Glass-Flächen.",
       popupBounce: "Federnde Animation, wenn Popups und Menüs geöffnet werden.",
       newHomescreenLayout: "Packt Startseiten-Sektionen in Glass-Karten und räumt die Kartenhöhen auf.",
@@ -1400,6 +1403,22 @@ export function getEffectiveLanguage(): string {
 export function setLanguage(mode: string): void {
   localStorage.setItem(LANGUAGE_KEY, mode);
   window.dispatchEvent(new Event("liquifyLanguageChanged"));
+}
+
+const FULL_GLASS_COPY: Record<string, { label: string; tip: string }> = {
+  ru: { label: "Полный эффект стекла:", tip: "Преломляет и отражает по всем четырём краям изогнутым стеклом, а не только по одному-двум. Требует больше производительности." },
+  es: { label: "Efecto de cristal completo:", tip: "Refracta y refleja en los cuatro bordes con cristal curvado, en lugar de solo en uno o dos. Requiere más rendimiento." },
+  pt: { label: "Efeito de vidro completo:", tip: "Refrata e reflete nas quatro bordas com vidro curvo, em vez de só em uma ou duas. Exige mais desempenho." },
+  tr: { label: "Tam cam efekti:", tip: "Yalnızca bir veya iki kenarda değil, dört kenarın hepsinde kavisli camla kırılma ve yansıma yapar. Daha fazla performans gerektirir." },
+  hi: { label: "पूरा ग्लास इफ़ेक्ट:", tip: "सिर्फ़ एक-दो किनारों के बजाय चारों किनारों पर घुमावदार ग्लास से अपवर्तन और प्रतिबिंब दिखाता है। ज़्यादा परफ़ॉर्मेंस चाहिए।" },
+  sv: { label: "Full glaseffekt:", tip: "Bryter och speglar ljuset i alla fyra kanter med böjt glas i stället för bara en eller två. Kräver mer prestanda." },
+  ja: { label: "フルガラス効果:", tip: "1〜2辺だけでなく、4辺すべてで曲面ガラスの屈折と反射を表示します。より高い性能が必要です。" },
+  zh: { label: "完整玻璃效果:", tip: "在全部四条边上以弧形玻璃折射和反射，而不只是一两条边。需要更高的性能。" },
+  ko: { label: "전체 글래스 효과:", tip: "한두 가장자리만이 아니라 네 가장자리 모두에서 곡면 유리로 굴절하고 반사합니다. 더 많은 성능이 필요합니다." },
+};
+
+for (const [lang, copy] of Object.entries(FULL_GLASS_COPY)) {
+  liquifyTranslations[lang] = deepMerge(liquifyTranslations[lang] || {}, { ui: { fullGlass: copy.label }, tooltips: { fullGlass: copy.tip } });
 }
 
 export function getTranslation() {

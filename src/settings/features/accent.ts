@@ -43,8 +43,8 @@ const ACCENT_CSS = `
 
   .encore-bright-accent-set,
   .encore-positive-set,
-  :is(.e-10860-button-primary__inner, .e-101040-button-primary__inner),
-  :is(.e-10860-legacy-chip__inner--selected, .e-101040-legacy-chip__inner--selected),
+  :is(.e-10860-button-primary__inner, .e-101040-button-primary__inner, .e-101111-button-primary__inner),
+  :is(.e-10860-legacy-chip__inner--selected, .e-101040-legacy-chip__inner--selected, .e-101111-legacy-chip__inner--selected),
   .ROfvcnNlxs6JfVH_rwuP [class*="-set"],
   .xVXuIjA9EC0vhgBkCebt {
     --background-base: var(--liquify-accent) !important;
@@ -118,7 +118,7 @@ const ACCENT_CSS = `
   }
 
   .xVXuIjA9EC0vhgBkCebt,
-  :is(.e-10860-chip-clear, .e-101040-chip-clear),
+  :is(.e-10860-chip-clear, .e-101040-chip-clear, .e-101111-chip-clear),
   .hJaHs3y_Xq6JdoHwJDZA,
   .LG6DAKWydhvZuZ7HhHfL,
   .gpCYVSooVl6Jo7VWniPJ,

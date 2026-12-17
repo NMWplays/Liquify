@@ -198,9 +198,19 @@ export function ensureSettingsUiStyle() {
       -ms-overflow-style: none;
     }
     .liquifySectionNav::-webkit-scrollbar { width: 0; height: 0; display: none; }
+    @property --liquify-nav-fade-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+    @property --liquify-nav-fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+    .liquifySectionNav {
+      -webkit-mask-image: linear-gradient(to right, transparent calc(var(--liquify-nav-fade-l) * 0.6), #000 var(--liquify-nav-fade-l), #000 calc(100% - var(--liquify-nav-fade-r)), transparent calc(100% - var(--liquify-nav-fade-r) * 0.6));
+      mask-image: linear-gradient(to right, transparent calc(var(--liquify-nav-fade-l) * 0.6), #000 var(--liquify-nav-fade-l), #000 calc(100% - var(--liquify-nav-fade-r)), transparent calc(100% - var(--liquify-nav-fade-r) * 0.6));
+      transition: --liquify-nav-fade-l 0.3s ease, --liquify-nav-fade-r 0.3s ease;
+    }
+    .liquifySectionNavWrap.hasStart .liquifySectionNav { --liquify-nav-fade-l: 64px; }
+    .liquifySectionNavWrap.hasEnd .liquifySectionNav { --liquify-nav-fade-r: 64px; }
     .liquifySectionNavScrollBtn {
-      position: fixed;
-      z-index: 1000002;
+      position: absolute;
+      z-index: 2;
+      top: 10px;
       width: 30px;
       height: 28px;
       padding: 0;
@@ -214,8 +224,11 @@ export function ensureSettingsUiStyle() {
       background: transparent;
       box-shadow: var(--liquify-shadow);
       line-height: 1;
-      transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), box-shadow 0.28s ease, background-color 0.2s ease;
+      transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), box-shadow 0.28s ease, background-color 0.2s ease, opacity 0.25s ease;
     }
+    .liquifySectionNavScrollBtn.isLeft { left: 6px; }
+    .liquifySectionNavScrollBtn.isRight { right: 6px; }
+    .liquifySectionNavScrollBtn.isHidden { opacity: 0; transform: scale(0.7); pointer-events: none; }
     .liquifySectionNavScrollBtn svg {
       display: block;
       width: 14px;

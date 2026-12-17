@@ -1,3 +1,5 @@
+import { addGlassLensSelector, startGlassLens, syncGlassLens } from './glassLens';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 
@@ -20,6 +22,7 @@ const DEFAULT_FILTER_ID = 'glass-filter--r1-7';
 const FILTER_HOST_ID = 'liquify-filter-host';
 const STYLE_ID = 'liquify-glass-style';
 const PERF_CLASS = 'liquify-perf-no-glass';
+const FULL_CLASS = 'liquify-full-glass';
 const GLASS_STORAGE_KEY = 'liquify-glass-enabled';
 const PLAIN_BACKDROP = 'blur(var(--liquify-backdrop-blur, 2rem)) saturate(1.4)';
 const BEFORE_LAYER =
@@ -75,6 +78,7 @@ export function setGlassEnabled(enabled: boolean): void {
 
 function syncPerfClass(): void {
   document.documentElement.classList.toggle(PERF_CLASS, !glassEnabled || !supportsSVGFilters());
+  syncGlassLens();
 }
 
 export function installGlassDevtools(): void {
@@ -85,12 +89,39 @@ export function installGlassDevtools(): void {
     get enabled(): boolean {
       return glassEnabled;
     },
+    lens: registerLensTargets,
   };
+}
+
+const EXTERNAL_STYLE_ID = 'liquify-glass-external-style';
+const externalSelectors = new Set<string>();
+
+function registerLensTargets(targets: GlassTarget[]): void {
+  let css = '';
+  const added: string[] = [];
+  for (const target of targets) {
+    if (externalSelectors.has(target.selector) || !isValidSelector(target.selector)) continue;
+    externalSelectors.add(target.selector);
+    const bright = target.brightness != null ? ` brightness(${target.brightness})` : '';
+    const blur = typeof target.blur === 'number' ? `${target.blur}px` : (target.blur ?? 'var(--liquify-glass-blur, 2px)');
+    css += `html:root.${FULL_CLASS} :is(${target.selector}){backdrop-filter:var(--liquify-lens, url(#${DEFAULT_FILTER_ID})) blur(${blur})${bright} !important;}`;
+    added.push(target.selector);
+  }
+  if (!added.length) return;
+  let style = document.getElementById(EXTERNAL_STYLE_ID) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = EXTERNAL_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  style.textContent += css;
+  addGlassLensSelector(added.join(','));
 }
 
 export function applyGlass(targets: GlassTarget[]): void {
   const lenses = new Map<string, Lens>([[DEFAULT_FILTER_ID, DEFAULT_LENS]]);
-  const groups = new Map<string, { before: boolean; glass: string; plain: string; selectors: string[] }>();
+  const groups = new Map<string, { before: boolean; glass: string; lens: string; plain: string; selectors: string[] }>();
+  const hosts: string[] = [];
 
   for (const target of targets) {
     const selector = target.selector.includes(',') ? `:is(${target.selector})` : target.selector;
@@ -111,16 +142,19 @@ export function applyGlass(targets: GlassTarget[]): void {
     const blur =
       typeof target.blur === 'number' ? `${target.blur}px` : (target.blur ?? 'var(--liquify-glass-blur, 2px)');
     const glass = `url(#${filterId}) blur(${blur})${bright}`;
+    const lensed = `var(--liquify-lens, url(#${filterId})) blur(${blur})${bright}`;
     const key = `${before}|${glass}`;
     let group = groups.get(key);
     if (!group) {
-      group = { before, glass, plain: PLAIN_BACKDROP + bright, selectors: [] };
+      group = { before, glass, lens: lensed, plain: PLAIN_BACKDROP + bright, selectors: [] };
       groups.set(key, group);
     }
     group.selectors.push(before ? `${selector}::before` : selector);
+    hosts.push(selector);
   }
 
   let glassCss = '';
+  let lensCss = '';
   let perfCss = '';
   const isolated = [...groups.values()]
     .filter((group) => group.before)
@@ -129,6 +163,8 @@ export function applyGlass(targets: GlassTarget[]): void {
   for (const group of groups.values()) {
     const layer = group.before ? BEFORE_LAYER : '';
     glassCss += `${group.selectors.join(',')}{${layer}backdrop-filter:${group.glass};}`;
+    const inherit = group.before ? '--liquify-lens:inherit;' : '';
+    lensCss += `${group.selectors.map((s) => `html.${FULL_CLASS} ${s}`).join(',')}{${inherit}backdrop-filter:${group.lens};}`;
     perfCss += `${group.selectors.map((s) => `html.${PERF_CLASS} ${s}`).join(',')}{backdrop-filter:${group.plain};}`;
   }
 
@@ -140,7 +176,8 @@ export function applyGlass(targets: GlassTarget[]): void {
     style.id = STYLE_ID;
     document.head.appendChild(style);
   }
-  style.textContent = glassCss + perfCss;
+  style.textContent = glassCss + lensCss + perfCss;
+  startGlassLens(hosts.join(','), () => glassEnabled && supportsSVGFilters());
   syncPerfClass();
 }
 

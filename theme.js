@@ -1,12 +1,291 @@
 (() => {
-  // src/glassSurface.ts
+  // src/glassLens.ts
   var SVG_NS = "http://www.w3.org/2000/svg";
+  var STORAGE_KEY = "liquify-full-glass";
+  var ROOT_CLASS = "liquify-full-glass";
+  var HOST_ID = "liquify-lens-host";
+  var PROP = "--liquify-lens";
+  var MAX_FILTERS = 160;
+  var MAP_PIXELS = 4e4;
+  var BORDER_WIDTH = 0.07;
+  var BRIGHTNESS = 50;
+  var OPACITY = 0.93;
+  var SOFTNESS = 11;
+  var DISTORTION = -180;
+  var BATCH = 6;
+  var SYNC_BUDGET = 4;
+  var SETTLE_MS = 120;
+  var enabled = readEnabled();
+  var selector = "";
+  var baseSelector = "";
+  var extraSelectors = [];
+  var available = () => false;
+  var active = false;
+  var mutations = null;
+  var resizes = null;
+  var defs = null;
+  var frame = 0;
+  var settleTimer = 0;
+  var pruneAt = 0;
+  var budget = 0;
+  var tracked = /* @__PURE__ */ new Map();
+  var sizes = /* @__PURE__ */ new Map();
+  var queued = /* @__PURE__ */ new Set();
+  var filters = /* @__PURE__ */ new Map();
+  function readEnabled() {
+    try {
+      return localStorage.getItem(STORAGE_KEY) === "on";
+    } catch {
+      return false;
+    }
+  }
+  function isFullGlassEnabled() {
+    return enabled;
+  }
+  function setFullGlassEnabled(on) {
+    enabled = on;
+    try {
+      localStorage.setItem(STORAGE_KEY, on ? "on" : "off");
+    } catch {
+    }
+    syncGlassLens();
+  }
+  function startGlassLens(targets, isAvailable) {
+    baseSelector = targets;
+    selector = [baseSelector, ...extraSelectors].filter(Boolean).join(",");
+    available = isAvailable;
+    try {
+      CSS.registerProperty({ name: PROP, syntax: "*", inherits: false });
+    } catch {
+    }
+    syncGlassLens();
+  }
+  function addGlassLensSelector(extra) {
+    extraSelectors.push(extra);
+    selector = [baseSelector, ...extraSelectors].filter(Boolean).join(",");
+    if (!active) return;
+    budget = SYNC_BUDGET;
+    document.querySelectorAll(extra).forEach(track);
+  }
+  function syncGlassLens() {
+    enabled = readEnabled();
+    const next = enabled && !!selector && available();
+    document.documentElement.classList.toggle(ROOT_CLASS, next);
+    if (next === active) return;
+    active = next;
+    if (next) start();
+    else stop();
+  }
+  function start() {
+    const host3 = document.createElementNS(SVG_NS, "svg");
+    host3.id = HOST_ID;
+    host3.setAttribute("width", "0");
+    host3.setAttribute("height", "0");
+    host3.setAttribute("aria-hidden", "true");
+    host3.style.position = "absolute";
+    defs = document.createElementNS(SVG_NS, "defs");
+    host3.appendChild(defs);
+    document.body.appendChild(host3);
+    resizes = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const box = entry.borderBoxSize?.[0];
+        const w2 = box ? box.inlineSize : entry.contentRect.width;
+        const h2 = box ? box.blockSize : entry.contentRect.height;
+        sizes.set(entry.target, [w2, h2]);
+        queued.add(entry.target);
+      }
+      settle();
+    });
+    mutations = new MutationObserver((records) => {
+      budget = SYNC_BUDGET;
+      for (const record of records) {
+        if (record.type === "attributes") {
+          const el2 = record.target;
+          if (!tracked.has(el2) && el2.matches(selector)) track(el2);
+          continue;
+        }
+        record.addedNodes.forEach((node) => {
+          if (node.nodeType !== 1) return;
+          const el2 = node;
+          if (el2.matches(selector)) track(el2);
+          el2.querySelectorAll(selector).forEach(track);
+        });
+      }
+    });
+    mutations.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    budget = SYNC_BUDGET;
+    document.querySelectorAll(selector).forEach(track);
+  }
+  function stop() {
+    mutations?.disconnect();
+    resizes?.disconnect();
+    mutations = resizes = null;
+    cancelAnimationFrame(frame);
+    clearTimeout(settleTimer);
+    frame = settleTimer = 0;
+    for (const el2 of tracked.keys()) el2.style?.removeProperty(PROP);
+    tracked.clear();
+    sizes.clear();
+    queued.clear();
+    filters.clear();
+    document.getElementById(HOST_ID)?.remove();
+    defs = null;
+  }
+  function track(el2) {
+    if (tracked.has(el2)) return;
+    tracked.set(el2, "");
+    resizes?.observe(el2);
+    if (!(el2 instanceof HTMLElement) || !el2.offsetWidth) return;
+    sizes.set(el2, [el2.offsetWidth, el2.offsetHeight]);
+    if (budget > 0) {
+      if (assign(el2)) budget--;
+    } else {
+      queued.add(el2);
+      schedule();
+    }
+  }
+  function settle() {
+    clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(() => {
+      settleTimer = 0;
+      schedule();
+    }, SETTLE_MS);
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(flush);
+  }
+  function flush() {
+    frame = 0;
+    if (!active) return;
+    let built = 0;
+    for (const el2 of queued) {
+      if (built >= BATCH) break;
+      queued.delete(el2);
+      if (!el2.isConnected) {
+        untrack(el2);
+        continue;
+      }
+      if (assign(el2)) built++;
+    }
+    if (queued.size) schedule();
+    if (performance.now() > pruneAt) prune();
+  }
+  function prune() {
+    pruneAt = performance.now() + 5e3;
+    for (const el2 of tracked.keys()) if (!el2.isConnected) untrack(el2);
+  }
+  function untrack(el2) {
+    release(tracked.get(el2));
+    tracked.delete(el2);
+    sizes.delete(el2);
+    resizes?.unobserve(el2);
+  }
+  function release(key) {
+    const entry = key ? filters.get(key) : void 0;
+    if (entry) entry.users--;
+  }
+  function assign(el2) {
+    const size = sizes.get(el2);
+    if (!size) return false;
+    const w2 = Math.round(size[0] / 2) * 2;
+    const h2 = Math.round(size[1] / 2) * 2;
+    if (w2 < 8 || h2 < 8) return false;
+    const r = Math.round(cornerRadius(el2, w2, h2));
+    const key = `${w2}x${h2}r${r}`;
+    const previous = tracked.get(el2);
+    if (previous === key) return false;
+    let entry = filters.get(key);
+    const fresh = !entry;
+    if (!entry) {
+      entry = { id: `liquify-fullglass-${w2}-${h2}-${r}`, users: 0 };
+      defs?.appendChild(buildFilter(entry.id, w2, h2, r));
+      filters.set(key, entry);
+      evict();
+    } else {
+      filters.delete(key);
+      filters.set(key, entry);
+    }
+    release(previous);
+    entry.users++;
+    tracked.set(el2, key);
+    el2.style.setProperty(PROP, `url(#${entry.id})`);
+    return fresh;
+  }
+  function evict() {
+    if (filters.size <= MAX_FILTERS) return;
+    for (const [key, entry] of filters) {
+      if (filters.size <= MAX_FILTERS) break;
+      if (entry.users > 0) continue;
+      document.getElementById(entry.id)?.remove();
+      filters.delete(key);
+    }
+  }
+  function cornerRadius(el2, w2, h2) {
+    const raw = getComputedStyle(el2).borderTopLeftRadius.split(" ")[0];
+    const value = parseFloat(raw) || 0;
+    const px = raw.endsWith("%") ? value / 100 * Math.min(w2, h2) : value;
+    return Math.max(0, Math.min(px, Math.min(w2, h2) / 2));
+  }
+  function buildFilter(id, w2, h2, r) {
+    const filter = svg("filter", { id, "color-interpolation-filters": "sRGB", x: "0%", y: "0%", width: "100%", height: "100%" });
+    filter.appendChild(
+      svg("feImage", { x: "0", y: "0", width: String(w2), height: String(h2), preserveAspectRatio: "none", result: "map", href: lensMap(w2, h2, r) })
+    );
+    filter.appendChild(
+      svg("feDisplacementMap", { in: "SourceGraphic", in2: "map", scale: String(DISTORTION), xChannelSelector: "R", yChannelSelector: "G" })
+    );
+    return filter;
+  }
+  function svg(name, attrs) {
+    const node = document.createElementNS(SVG_NS, name);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    return node;
+  }
+  function lensMap(w2, h2, r) {
+    const ratio = Math.min(1, Math.max(0.25, Math.sqrt(MAP_PIXELS / (w2 * h2))));
+    const cw = Math.max(2, Math.round(w2 * ratio));
+    const ch = Math.max(2, Math.round(h2 * ratio));
+    const radius = r * ratio;
+    const edge = Math.min(cw, ch) * (BORDER_WIDTH * 0.5);
+    const canvas2 = document.createElement("canvas");
+    canvas2.width = cw;
+    canvas2.height = ch;
+    const ctx = canvas2.getContext("2d");
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, cw, ch);
+    const red = ctx.createLinearGradient(cw, 0, 0, 0);
+    red.addColorStop(0, "rgba(0,0,0,0)");
+    red.addColorStop(1, "#f00");
+    ctx.fillStyle = red;
+    ctx.beginPath();
+    ctx.roundRect(0, 0, cw, ch, radius);
+    ctx.fill();
+    const blue = ctx.createLinearGradient(0, 0, 0, ch);
+    blue.addColorStop(0, "rgba(0,0,0,0)");
+    blue.addColorStop(1, "#00f");
+    ctx.globalCompositeOperation = "difference";
+    ctx.fillStyle = blue;
+    ctx.beginPath();
+    ctx.roundRect(0, 0, cw, ch, radius);
+    ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.filter = `blur(${SOFTNESS * ratio}px)`;
+    ctx.fillStyle = `hsl(0 0% ${BRIGHTNESS}% / ${OPACITY})`;
+    ctx.beginPath();
+    ctx.roundRect(edge, edge, cw - edge * 2, ch - edge * 2, radius);
+    ctx.fill();
+    return canvas2.toDataURL("image/png");
+  }
+
+  // src/glassSurface.ts
+  var SVG_NS2 = "http://www.w3.org/2000/svg";
   var XLINK_NS = "http://www.w3.org/1999/xlink";
   var DEFAULT_LENS = { distortion: -80, chromatic: true };
   var DEFAULT_FILTER_ID = "glass-filter--r1-7";
   var FILTER_HOST_ID = "liquify-filter-host";
   var STYLE_ID = "liquify-glass-style";
   var PERF_CLASS = "liquify-perf-no-glass";
+  var FULL_CLASS = "liquify-full-glass";
   var GLASS_STORAGE_KEY = "liquify-glass-enabled";
   var PLAIN_BACKDROP = "blur(var(--liquify-backdrop-blur, 2rem)) saturate(1.4)";
   var BEFORE_LAYER = 'content:"";position:absolute;inset:0;border-radius:inherit;z-index:-1;pointer-events:none;';
@@ -41,16 +320,17 @@
   function isGlassEnabled() {
     return glassEnabled;
   }
-  function setGlassEnabled(enabled) {
-    glassEnabled = enabled;
+  function setGlassEnabled(enabled2) {
+    glassEnabled = enabled2;
     try {
-      localStorage.setItem(GLASS_STORAGE_KEY, enabled ? "on" : "off");
+      localStorage.setItem(GLASS_STORAGE_KEY, enabled2 ? "on" : "off");
     } catch {
     }
     syncPerfClass();
   }
   function syncPerfClass() {
     document.documentElement.classList.toggle(PERF_CLASS, !glassEnabled || !supportsSVGFilters());
+    syncGlassLens();
   }
   function installGlassDevtools() {
     window.liquifyGlass = {
@@ -59,16 +339,41 @@
       toggle: () => setGlassEnabled(!glassEnabled),
       get enabled() {
         return glassEnabled;
-      }
+      },
+      lens: registerLensTargets
     };
+  }
+  var EXTERNAL_STYLE_ID = "liquify-glass-external-style";
+  var externalSelectors = /* @__PURE__ */ new Set();
+  function registerLensTargets(targets) {
+    let css = "";
+    const added = [];
+    for (const target of targets) {
+      if (externalSelectors.has(target.selector) || !isValidSelector(target.selector)) continue;
+      externalSelectors.add(target.selector);
+      const bright = target.brightness != null ? ` brightness(${target.brightness})` : "";
+      const blur = typeof target.blur === "number" ? `${target.blur}px` : target.blur ?? "var(--liquify-glass-blur, 2px)";
+      css += `html:root.${FULL_CLASS} :is(${target.selector}){backdrop-filter:var(--liquify-lens, url(#${DEFAULT_FILTER_ID})) blur(${blur})${bright} !important;}`;
+      added.push(target.selector);
+    }
+    if (!added.length) return;
+    let style = document.getElementById(EXTERNAL_STYLE_ID);
+    if (!style) {
+      style = document.createElement("style");
+      style.id = EXTERNAL_STYLE_ID;
+      document.head.appendChild(style);
+    }
+    style.textContent += css;
+    addGlassLensSelector(added.join(","));
   }
   function applyGlass(targets) {
     const lenses = /* @__PURE__ */ new Map([[DEFAULT_FILTER_ID, DEFAULT_LENS]]);
     const groups = /* @__PURE__ */ new Map();
+    const hosts = [];
     for (const target of targets) {
-      const selector = target.selector.includes(",") ? `:is(${target.selector})` : target.selector;
+      const selector2 = target.selector.includes(",") ? `:is(${target.selector})` : target.selector;
       const before = target.before === true;
-      if (!isValidSelector(selector) || before && selector.includes("::")) {
+      if (!isValidSelector(selector2) || before && selector2.includes("::")) {
         console.warn(`[Liquify] Skipping invalid glass selector: ${target.selector}`);
         continue;
       }
@@ -81,21 +386,26 @@
       const bright = target.brightness != null ? ` brightness(${target.brightness})` : "";
       const blur = typeof target.blur === "number" ? `${target.blur}px` : target.blur ?? "var(--liquify-glass-blur, 2px)";
       const glass = `url(#${filterId}) blur(${blur})${bright}`;
+      const lensed = `var(--liquify-lens, url(#${filterId})) blur(${blur})${bright}`;
       const key = `${before}|${glass}`;
       let group = groups.get(key);
       if (!group) {
-        group = { before, glass, plain: PLAIN_BACKDROP + bright, selectors: [] };
+        group = { before, glass, lens: lensed, plain: PLAIN_BACKDROP + bright, selectors: [] };
         groups.set(key, group);
       }
-      group.selectors.push(before ? `${selector}::before` : selector);
+      group.selectors.push(before ? `${selector2}::before` : selector2);
+      hosts.push(selector2);
     }
     let glassCss = "";
+    let lensCss = "";
     let perfCss = "";
     const isolated = [...groups.values()].filter((group) => group.before).flatMap((group) => group.selectors.map((s2) => s2.slice(0, -"::before".length)));
     if (isolated.length) glassCss += `${isolated.join(",")}{isolation:isolate;}`;
     for (const group of groups.values()) {
       const layer = group.before ? BEFORE_LAYER : "";
       glassCss += `${group.selectors.join(",")}{${layer}backdrop-filter:${group.glass};}`;
+      const inherit = group.before ? "--liquify-lens:inherit;" : "";
+      lensCss += `${group.selectors.map((s2) => `html.${FULL_CLASS} ${s2}`).join(",")}{${inherit}backdrop-filter:${group.lens};}`;
       perfCss += `${group.selectors.map((s2) => `html.${PERF_CLASS} ${s2}`).join(",")}{backdrop-filter:${group.plain};}`;
     }
     if (supportsSVGFilters()) buildFilterHost(lenses);
@@ -105,13 +415,14 @@
       style.id = STYLE_ID;
       document.head.appendChild(style);
     }
-    style.textContent = glassCss + perfCss;
+    style.textContent = glassCss + lensCss + perfCss;
+    startGlassLens(hosts.join(","), () => glassEnabled && supportsSVGFilters());
     syncPerfClass();
   }
   var selectorProbe = document.createDocumentFragment();
-  function isValidSelector(selector) {
+  function isValidSelector(selector2) {
     try {
-      selectorProbe.querySelector(selector);
+      selectorProbe.querySelector(selector2);
       return true;
     } catch {
       return false;
@@ -124,20 +435,20 @@
     return `liquify-lens${lens.distortion}${lens.chromatic ? "" : "-mono"}`.replace(/[^\w-]/g, "_");
   }
   function svgElement(name, attrs) {
-    const node = document.createElementNS(SVG_NS, name);
+    const node = document.createElementNS(SVG_NS2, name);
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
     return node;
   }
   function buildFilterHost(lenses) {
     document.getElementById(FILTER_HOST_ID)?.remove();
     const host3 = svgElement("svg", { id: FILTER_HOST_ID, width: "0", height: "0", "aria-hidden": "true" });
-    const defs = svgElement("defs", {});
+    const defs2 = svgElement("defs", {});
     const map = displacementMap();
-    for (const [id, lens] of lenses) defs.appendChild(buildFilter(id, lens, map));
-    host3.appendChild(defs);
+    for (const [id, lens] of lenses) defs2.appendChild(buildFilter2(id, lens, map));
+    host3.appendChild(defs2);
     document.body.appendChild(host3);
   }
-  function buildFilter(id, lens, map) {
+  function buildFilter2(id, lens, map) {
     const filter = svgElement("filter", {
       id,
       "color-interpolation-filters": "sRGB",
@@ -190,8 +501,8 @@
     const h2 = 200;
     const r = 20;
     const edge = Math.min(w2, h2) * (0.07 * 0.5);
-    const svg2 = `<svg viewBox="0 0 ${w2} ${h2}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lq-red" x1="100%" y1="0%" x2="0%" y2="0%"><stop offset="0%" stop-color="#0000"/><stop offset="100%" stop-color="red"/></linearGradient><linearGradient id="lq-blue" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0000"/><stop offset="100%" stop-color="blue"/></linearGradient></defs><rect x="0" y="0" width="${w2}" height="${h2}" fill="black"></rect><rect x="0" y="0" width="${w2}" height="${h2}" rx="${r}" fill="url(#lq-red)" /><rect x="0" y="0" width="${w2}" height="${h2}" rx="${r}" fill="url(#lq-blue)" style="mix-blend-mode: screen" /><rect x="${edge}" y="${edge}" width="${w2 - edge * 2}" height="${h2 - edge * 2}" rx="${r}" fill="hsl(0 0% 50% / 0.93)" style="filter:blur(2px)" /></svg>`;
-    return `data:image/svg+xml,${encodeURIComponent(svg2)}`;
+    const svg3 = `<svg viewBox="0 0 ${w2} ${h2}" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lq-red" x1="100%" y1="0%" x2="0%" y2="0%"><stop offset="0%" stop-color="#0000"/><stop offset="100%" stop-color="red"/></linearGradient><linearGradient id="lq-blue" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0000"/><stop offset="100%" stop-color="blue"/></linearGradient></defs><rect x="0" y="0" width="${w2}" height="${h2}" fill="black"></rect><rect x="0" y="0" width="${w2}" height="${h2}" rx="${r}" fill="url(#lq-red)" /><rect x="0" y="0" width="${w2}" height="${h2}" rx="${r}" fill="url(#lq-blue)" style="mix-blend-mode: screen" /><rect x="${edge}" y="${edge}" width="${w2 - edge * 2}" height="${h2 - edge * 2}" rx="${r}" fill="hsl(0 0% 50% / 0.93)" style="filter:blur(2px)" /></svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg3)}`;
   }
 
   // inline-worker:src/kawarp/kawarpWorker.ts
@@ -271,8 +582,8 @@
     render() {
       this.post({ type: "render" });
     }
-    async load(source, frame2 = false) {
-      if (this.disposed || frame2 && this.framePending) return;
+    async load(source, frame3 = false) {
+      if (this.disposed || frame3 && this.framePending) return;
       const w2 = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
       const h2 = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
       if (!w2 || !h2) return;
@@ -293,7 +604,7 @@
         bitmap.close();
         return;
       }
-      if (frame2) {
+      if (frame3) {
         this.post({ type: "image", bitmap }, [bitmap]);
         return;
       }
@@ -480,11 +791,11 @@
     return queue?._queue || queue?._state || { nextTracks: [], prevTracks: [] };
   }
   function queueEntry(raw) {
-    const track = raw?.contextTrack ?? raw ?? {};
-    const meta = track.metadata || {};
+    const track2 = raw?.contextTrack ?? raw ?? {};
+    const meta = track2.metadata || {};
     return {
-      uri: track.uri,
-      uid: track.uid,
+      uri: track2.uri,
+      uid: track2.uid,
       title: meta.title,
       artist: meta.artist_name,
       album: meta.album_title,
@@ -662,8 +973,8 @@
     }
   };
   function notify(message, options = {}) {
-    const show = spicetify()?.showNotification;
-    if (typeof show === "function") show(message, options.type === "error", options.duration);
+    const show2 = spicetify()?.showNotification;
+    if (typeof show2 === "function") show2(message, options.type === "error", options.duration);
     else console.log(message);
   }
   var host = {
@@ -729,10 +1040,10 @@
   var HEADER_IMAGE = ".main-view-container :is(.b7x0AwQ51vLACMAHB71B, .L0UgUY1nWxdZ3XyrJNMt)";
   var ARTIST_HEADER_IMAGE = '.main-view-container:has([data-testid="artist-page"]) .b7x0AwQ51vLACMAHB71B';
   var CANVAS_CONTAINER_SEL = ".main-nowPlayingView-canvasVisualEnhancement";
-  function hasMountedCanvasMedia(el) {
-    if (!el) return false;
-    if (el.querySelector("video")) return true;
-    const img = el.querySelector("img");
+  function hasMountedCanvasMedia(el2) {
+    if (!el2) return false;
+    if (el2.querySelector("video")) return true;
+    const img = el2.querySelector("img");
     return !!img && !!img.getAttribute("src");
   }
 
@@ -926,10 +1237,10 @@
     canRender(url) {
       return !this.failed && !!url && !this.failedUrls.has(url);
     }
-    setActive(active) {
-      if (this.active === active) return;
-      this.active = active;
-      this.el.classList.toggle("active", active);
+    setActive(active2) {
+      if (this.active === active2) return;
+      this.active = active2;
+      this.el.classList.toggle("active", active2);
       this.syncLoop();
       this.syncVideo();
     }
@@ -1026,14 +1337,14 @@
         window.dispatchEvent(new Event("liquifyBackgroundChange"));
         return;
       }
-      const release = () => {
+      const release2 = () => {
         if (!(source instanceof HTMLVideoElement)) return;
         source.pause();
         source.removeAttribute("src");
         source.load();
       };
       if (token !== this.token || this.layers.length < 2) {
-        release();
+        release2();
         return;
       }
       const incoming = this.useA ? this.layers[0] : this.layers[1];
@@ -1042,14 +1353,14 @@
       try {
         await incoming.renderer.load(source);
       } catch {
-        release();
+        release2();
         this.failedUrls.add(url);
         if (token === this.token) this.lastUrl = "";
         window.dispatchEvent(new Event("liquifyBackgroundChange"));
         return;
       }
       if (token !== this.token) {
-        release();
+        release2();
         return;
       }
       if (source instanceof HTMLVideoElement) {
@@ -1484,8 +1795,8 @@
 
   .encore-bright-accent-set,
   .encore-positive-set,
-  :is(.e-10860-button-primary__inner, .e-101040-button-primary__inner),
-  :is(.e-10860-legacy-chip__inner--selected, .e-101040-legacy-chip__inner--selected),
+  :is(.e-10860-button-primary__inner, .e-101040-button-primary__inner, .e-101111-button-primary__inner),
+  :is(.e-10860-legacy-chip__inner--selected, .e-101040-legacy-chip__inner--selected, .e-101111-legacy-chip__inner--selected),
   .ROfvcnNlxs6JfVH_rwuP [class*="-set"],
   .xVXuIjA9EC0vhgBkCebt {
     --background-base: var(--liquify-accent) !important;
@@ -1559,7 +1870,7 @@
   }
 
   .xVXuIjA9EC0vhgBkCebt,
-  :is(.e-10860-chip-clear, .e-101040-chip-clear),
+  :is(.e-10860-chip-clear, .e-101040-chip-clear, .e-101111-chip-clear),
   .hJaHs3y_Xq6JdoHwJDZA,
   .LG6DAKWydhvZuZ7HhHfL,
   .gpCYVSooVl6Jo7VWniPJ,
@@ -1802,17 +2113,17 @@
       video.src = url;
     });
   }
-  function setMedia(el, media) {
-    let video = el.querySelector(`:scope > video.${VIDEO_CLASS}`);
+  function setMedia(el2, media) {
+    let video = el2.querySelector(`:scope > video.${VIDEO_CLASS}`);
     if (media.video) {
-      el.style.backgroundImage = "none";
+      el2.style.backgroundImage = "none";
       if (!video) {
         video = document.createElement("video");
         video.className = VIDEO_CLASS;
         video.muted = true;
         video.loop = true;
         video.playsInline = true;
-        el.appendChild(video);
+        el2.appendChild(video);
       }
       if (video.getAttribute("src") !== media.video) video.src = media.video;
       return;
@@ -1823,10 +2134,10 @@
       video.load();
       video.remove();
     }
-    el.style.backgroundImage = media.image;
+    el2.style.backgroundImage = media.image;
   }
-  function playMedia(el, on) {
-    const video = el.querySelector(`:scope > video.${VIDEO_CLASS}`);
+  function playMedia(el2, on) {
+    const video = el2.querySelector(`:scope > video.${VIDEO_CLASS}`);
     if (!video) return;
     if (on) void video.play().catch(() => {
     });
@@ -1852,7 +2163,7 @@
     if (coverPending.has(base)) return;
     coverPending.add(base);
     const probe = new Image();
-    const settle = (url) => {
+    const settle2 = (url) => {
       coverPending.delete(base);
       coverSize.set(base, url);
       if (base === baseCoverUrlOf(host.Player?.track)) {
@@ -1860,8 +2171,8 @@
       }
     };
     probe.onload = () => probe.decode().catch(() => {
-    }).then(() => settle(big));
-    probe.onerror = () => settle(base);
+    }).then(() => settle2(big));
+    probe.onerror = () => settle2(base);
     probe.src = big;
   }
   function baseCoverUrlOf(item) {
@@ -1890,8 +2201,8 @@
   function prefetchNeighbourCovers() {
     const queue = host.Queue || {};
     const around = [...(queue.next || []).slice(0, 2), ...(queue.previous || []).slice(-1)];
-    for (const track of around) {
-      const base = baseCoverUrlOf(track);
+    for (const track2 of around) {
+      const base = baseCoverUrlOf(track2);
       if (!base || coverSize.has(base)) continue;
       const big = bigCoverUrlOf(base);
       if (big) resolveBigCover(base, big);
@@ -1923,12 +2234,12 @@
   function crossfader(bottom, top) {
     let shown = null;
     let busy = null;
-    let queued = null;
-    const set = (els, on) => els.forEach((el) => {
-      el.classList.toggle("active", on);
-      playMedia(el, on);
+    let queued2 = null;
+    const set = (els, on) => els.forEach((el2) => {
+      el2.classList.toggle("active", on);
+      playMedia(el2, on);
     });
-    function after(el, then) {
+    function after(el2, then) {
       const ctl = new AbortController();
       busy = ctl;
       const finish = () => {
@@ -1936,30 +2247,30 @@
         ctl.abort();
         busy = null;
         then();
-        if (queued !== null) {
-          const media = queued;
-          queued = null;
-          show(media);
+        if (queued2 !== null) {
+          const media = queued2;
+          queued2 = null;
+          show2(media);
         }
       };
-      void getComputedStyle(el).opacity;
-      const fading = el.getAnimations().some((anim) => anim instanceof CSSTransition && anim.transitionProperty === "opacity");
+      void getComputedStyle(el2).opacity;
+      const fading = el2.getAnimations().some((anim) => anim instanceof CSSTransition && anim.transitionProperty === "opacity");
       if (!fading) return finish();
       const onEnd = (e) => {
-        if (e.target === el && e.propertyName === "opacity") finish();
+        if (e.target === el2 && e.propertyName === "opacity") finish();
       };
-      el.addEventListener("transitionend", onEnd, { signal: ctl.signal });
-      el.addEventListener("transitioncancel", onEnd, { signal: ctl.signal });
+      el2.addEventListener("transitionend", onEnd, { signal: ctl.signal });
+      el2.addEventListener("transitioncancel", onEnd, { signal: ctl.signal });
     }
-    function show(media) {
+    function show2(media) {
       if (busy) {
-        queued = media;
+        queued2 = media;
         return;
       }
       const prev = shown;
       const next = prev === bottom ? top : bottom;
       shown = next;
-      next.forEach((el) => setMedia(el, media));
+      next.forEach((el2) => setMedia(el2, media));
       if (!prev) {
         set(next, true);
         after(next[0], () => {
@@ -1968,13 +2279,13 @@
         set(next, true);
         after(top[0], () => set(prev, false));
       } else {
-        next.forEach((el) => {
-          el.style.transition = "none";
+        next.forEach((el2) => {
+          el2.style.transition = "none";
         });
         set(next, true);
         void next[0].offsetWidth;
-        next.forEach((el) => {
-          el.style.transition = "";
+        next.forEach((el2) => {
+          el2.style.transition = "";
         });
         set(prev, false);
         after(top[0], () => {
@@ -1982,11 +2293,11 @@
       }
     }
     return {
-      show,
+      show: show2,
       hide() {
         busy?.abort();
         busy = null;
-        queued = null;
+        queued2 = null;
         shown = null;
         set(bottom, false);
         set(top, false);
@@ -1995,11 +2306,11 @@
   }
   var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
   async function waitFor2(get, timeoutMs) {
-    const start3 = Date.now();
+    const start4 = Date.now();
     for (; ; ) {
       const value = get();
       if (value) return value;
-      if (Date.now() - start3 >= timeoutMs) return null;
+      if (Date.now() - start4 >= timeoutMs) return null;
       await sleep2(300);
     }
   }
@@ -2187,7 +2498,7 @@
   }
 
   // src/popupBounce.ts
-  var STORAGE_KEY = "liquify-popup-bounce";
+  var STORAGE_KEY2 = "liquify-popup-bounce";
   var STYLE_ID3 = "liquify-popup-bounce-style";
   var START_SCALE = 0.86;
   var ENTER_DURATION_MS = 240;
@@ -2199,12 +2510,12 @@
   var START_CLASS = "liquify-popup-bouncing--start";
   var RUN_CLASS = "liquify-popup-bouncing--run";
   var CLONE_CLASS = "liquify-popup-clone";
-  var POPUP_SELECTOR = ".yp9K_GG6MgsoxKPtPMPE, .w3ZKsZqmWIEYbad3RN9N, .xBwudyWl0JKIQLuT1MCd, .ATzSlFakPhgCcp6m2wgQ";
+  var POPUP_SELECTOR = ".yp9K_GG6MgsoxKPtPMPE, .w3ZKsZqmWIEYbad3RN9N:not(.e-101111-menu), .xBwudyWl0JKIQLuT1MCd, .ATzSlFakPhgCcp6m2wgQ, div:has(> .e-101111-menu)";
   var SIZE_CONTAINED = "[data-scroll-size-contained]";
   function isInsideContained(node) {
-    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    const contained = el?.closest(SIZE_CONTAINED);
-    return !!contained && contained !== el;
+    const el2 = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const contained = el2?.closest(SIZE_CONTAINED);
+    return !!contained && contained !== el2;
   }
   function ensureStyle() {
     if (document.getElementById(STYLE_ID3)) return;
@@ -2215,37 +2526,37 @@
   }
   function startPopupBounce() {
     ensureStyle();
-    let enabled = (localStorage.getItem(STORAGE_KEY) || "on") === "on";
+    let enabled2 = (localStorage.getItem(STORAGE_KEY2) || "on") === "on";
     window.addEventListener("liquifyPopupBounceChange", () => {
-      enabled = (localStorage.getItem(STORAGE_KEY) || "on") === "on";
+      enabled2 = (localStorage.getItem(STORAGE_KEY2) || "on") === "on";
     });
     const enterCleanups = /* @__PURE__ */ new WeakMap();
     const lastRect = /* @__PURE__ */ new WeakMap();
     const lastBackground = /* @__PURE__ */ new WeakMap();
-    function bounceIn(el, triggerBtn) {
-      if (!el || !enabled) return;
+    function bounceIn(el2, triggerBtn) {
+      if (!el2 || !enabled2) return;
       if (triggerBtn?.id === "liquify-settings-gear-btn") return;
-      enterCleanups.get(el)?.();
-      el.classList.remove(RUN_CLASS);
-      el.classList.add(BASE_CLASS, START_CLASS);
-      void el.offsetWidth;
-      el.classList.remove(START_CLASS);
-      el.classList.add(RUN_CLASS);
+      enterCleanups.get(el2)?.();
+      el2.classList.remove(RUN_CLASS);
+      el2.classList.add(BASE_CLASS, START_CLASS);
+      void el2.offsetWidth;
+      el2.classList.remove(START_CLASS);
+      el2.classList.add(RUN_CLASS);
       const done = () => {
-        el.removeEventListener("transitionend", done);
+        el2.removeEventListener("transitionend", done);
         window.clearTimeout(timer2);
-        enterCleanups.delete(el);
-        el.classList.remove(BASE_CLASS, START_CLASS, RUN_CLASS);
+        enterCleanups.delete(el2);
+        el2.classList.remove(BASE_CLASS, START_CLASS, RUN_CLASS);
       };
       const timer2 = window.setTimeout(done, ENTER_DURATION_MS + 120);
-      el.addEventListener("transitionend", done, { once: true });
-      enterCleanups.set(el, done);
+      el2.addEventListener("transitionend", done, { once: true });
+      enterCleanups.set(el2, done);
     }
-    function fadeOutClone(el) {
-      if (!enabled) return;
-      const rect = lastRect.get(el);
+    function fadeOutClone(el2) {
+      if (!enabled2) return;
+      const rect = lastRect.get(el2);
       if (!rect || rect.width === 0 || rect.height === 0) return;
-      const clone = el.cloneNode(true);
+      const clone = el2.cloneNode(true);
       clone.classList.add(CLONE_CLASS);
       clone.classList.remove(BASE_CLASS, START_CLASS, RUN_CLASS);
       const s2 = clone.style;
@@ -2261,7 +2572,7 @@
       s2.transformOrigin = "top center";
       s2.transform = "translateY(0) scale(1)";
       s2.opacity = "1";
-      const background2 = lastBackground.get(el);
+      const background2 = lastBackground.get(el2);
       if (background2) s2.backgroundColor = background2;
       document.body.appendChild(clone);
       requestAnimationFrame(() => {
@@ -2279,23 +2590,23 @@
     }
     const prevVisible = /* @__PURE__ */ new WeakMap();
     const expandedState = /* @__PURE__ */ new WeakMap();
-    function isVisible(el) {
-      if (!el) return false;
-      const cs = getComputedStyle(el);
+    function isVisible(el2) {
+      if (!el2) return false;
+      const cs = getComputedStyle(el2);
       if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
-      return el.offsetParent !== null;
+      return el2.offsetParent !== null;
     }
     function scanPopups() {
-      document.querySelectorAll(POPUP_SELECTOR).forEach((el) => {
-        if (el.classList.contains(CLONE_CLASS)) return;
-        const was = !!prevVisible.get(el);
-        const now = isVisible(el);
+      document.querySelectorAll(POPUP_SELECTOR).forEach((el2) => {
+        if (el2.classList.contains(CLONE_CLASS)) return;
+        const was = !!prevVisible.get(el2);
+        const now = isVisible(el2);
         if (now) {
-          lastRect.set(el, el.getBoundingClientRect());
-          lastBackground.set(el, getComputedStyle(el).backgroundColor);
-          if (!was) bounceIn(el);
+          lastRect.set(el2, el2.getBoundingClientRect());
+          lastBackground.set(el2, getComputedStyle(el2).backgroundColor);
+          if (!was) bounceIn(el2);
         }
-        prevVisible.set(el, now);
+        prevVisible.set(el2, now);
       });
     }
     function collectRemovedPopups(node, out) {
@@ -2314,10 +2625,10 @@
         scanPopups();
       });
     }
-    const mo = new MutationObserver((mutations) => {
+    const mo = new MutationObserver((mutations2) => {
       const removedPopups = /* @__PURE__ */ new Set();
       let relevant = false;
-      for (const m2 of mutations) {
+      for (const m2 of mutations2) {
         if (m2.type === "attributes" && m2.attributeName !== "aria-expanded" && isInsideContained(m2.target)) continue;
         relevant = true;
         if (m2.attributeName === "aria-expanded") {
@@ -2356,9 +2667,9 @@
     ReactDOM = host.ReactDOM;
   }
   async function awaitPlayer(timeoutMs = 1e4) {
-    const start3 = Date.now();
+    const start4 = Date.now();
     const ready = () => !!host.Player?.service;
-    while (!ready() && Date.now() - start3 < timeoutMs) await sleep(200);
+    while (!ready() && Date.now() - start4 < timeoutMs) await sleep(200);
   }
 
   // src/settings/i18n/translations.ts
@@ -2513,6 +2824,7 @@
     },
     ui: {
       performanceMode: "Performance Mode:",
+      fullGlass: "Full Glass Effect:",
       popupBounce: "Popup Bounce:",
       newHomescreenLayout: "Use New Homescreen Layout:",
       glassBlur: "Glass Blur (px):",
@@ -2581,6 +2893,7 @@
       artistScrollBlur: "Blur of the artist header image as you scroll down the page.",
       artistScrollBrightness: "Brightness of the artist header image as you scroll down the page.",
       performanceMode: "Turns off the SVG liquid-glass refraction and uses a plain blur instead - lighter on the GPU.",
+      fullGlass: "Refracts and reflects on all four edges with curved glass, instead of only on one or two. Needs more performance.",
       language: "Follow Spotify uses whatever language the app is set to; Custom pins the panel to one you pick.",
       vinyl: "Turns the cover art into a spinning record. It holds its angle while playback is paused.",
       glassBlur: "Backdrop blur strength behind the liquid-glass surfaces.",
@@ -2692,7 +3005,7 @@
       subSections: { performanceGlass: "Performance & Glass", animations: "Animationen", homescreen: "Startseite", borderRadius: "Rundungen", sizeShape: "Gr\xF6\xDFe & Form", progressVolume: "Fortschritts- & Lautst\xE4rkeleiste", coverArt: "Cover-Art", modes: "Modi", styling: "Styling", translation: "\xDCbersetzung", kawarp: "Animierter Hintergrund", sidebars: "Seitenleisten", typography: "Typografie", vinyl: "Vinyl Cover Art" },
       config: { hint: "Kopiere deine aktuelle Liquify-Konfiguration zum Sichern oder Teilen, oder f\xFCge eine ein und wende sie an. Eigene Hintergrundbilder sind nicht enthalten.", copy: "Kopieren", reload: "Aktuelle laden", apply: "Einf\xFCgen & Anwenden", copied: "In die Zwischenablage kopiert.", copyFailed: "Kopieren fehlgeschlagen - markiere den Text und kopiere ihn manuell.", invalid: "Ung\xFCltige Konfiguration." },
       dropdown: { default: "Standard", custom: "Benutzerdefiniert", dynamic: "Dynamisch", animated: "Animiert", playlist: "Playlist", theme: "Theme", none: "Keine", show: "Anzeigen", hide: "Ausblenden", on: "An", off: "Aus", url: "URL", backgroundSource: "Hintergrund", songCover: "Song-Cover", engineKawarp: "Kawarp (WebGL)", engineTiles: "Klassisch" },
-      ui: { performanceMode: "Performance-Modus:", popupBounce: "Popup-Bounce:", newHomescreenLayout: "Neues Startseiten-Layout verwenden:", glassBlur: "Glass-Unsch\xE4rfe (px):", backdropBlur: "Backdrop-Unsch\xE4rfe (px):", leftSidebarRadius: "Rundung der linken Seitenleiste (px):", mainViewRadius: "Rundung der Hauptansicht (px):", rightSidebarRadius: "Rundung der rechten Seitenleiste (px):", leftSidebarBlur: "Hinter linker Seitenleiste weichzeichnen:", leftSidebarBlurAmount: "Unsch\xE4rfe linke Seitenleiste (px):", bodyFont: "Flie\xDFtext-Schrift:", headingFont: "\xDCberschriften-Schrift:", rightSidebarBlur: "Hinter rechter Seitenleiste weichzeichnen:", rightSidebarBlurAmount: "Unsch\xE4rfe rechte Seitenleiste (px):", localFilesTransparent: "Lokale Dateien transparent:" },
+      ui: { performanceMode: "Performance-Modus:", fullGlass: "Vollst\xE4ndiger Glaseffekt:", popupBounce: "Popup-Bounce:", newHomescreenLayout: "Neues Startseiten-Layout verwenden:", glassBlur: "Glass-Unsch\xE4rfe (px):", backdropBlur: "Backdrop-Unsch\xE4rfe (px):", leftSidebarRadius: "Rundung der linken Seitenleiste (px):", mainViewRadius: "Rundung der Hauptansicht (px):", rightSidebarRadius: "Rundung der rechten Seitenleiste (px):", leftSidebarBlur: "Hinter linker Seitenleiste weichzeichnen:", leftSidebarBlurAmount: "Unsch\xE4rfe linke Seitenleiste (px):", bodyFont: "Flie\xDFtext-Schrift:", headingFont: "\xDCberschriften-Schrift:", rightSidebarBlur: "Hinter rechter Seitenleiste weichzeichnen:", rightSidebarBlurAmount: "Unsch\xE4rfe rechte Seitenleiste (px):", localFilesTransparent: "Lokale Dateien transparent:" },
       canvasCoverArt: { mode: "Cover-Art beim Tracknamen:", off: "Aus", trackInfo: "Neben Track-Info", outsideTrackInfo: "Au\xDFerhalb der Track-Info", overCanvas: "\xDCber Canvas", showAlways: "Immer anzeigen:", yes: "Ja", no: "Nein", blur: "Unsch\xE4rfe (px):" },
       comfyCoverArt: { enabled: "Comfy Cover Art:", width: "Breite (px):", height: "H\xF6he (px):", marginBottom: "Unterer Abstand (px):", marginLeft: "Linker Abstand (px):" },
       nextSongCard: { show: "N\xE4chste-Song-Karte anzeigen:", position: "Horizontale Position", cardHeight: "Kartenh\xF6he (px):", cardMaxWidth: "Max. Kartenbreite (px):", gap: "Abstand zwischen Bild und Text (px):", coverSize: "Cover-Gr\xF6\xDFe (px):", hPad: "Horizontaler Innenabstand (px):", vPad: "Vertikaler Innenabstand (px):", gapToPlayer: "Abstand zum Player (px):", borderRadius: "Rundung (px):", coverBorderRadius: "Cover-Rundung (px):", left: "Links", right: "Rechts" },
@@ -2715,6 +3028,7 @@
         artistScrollBlur: "Unsch\xE4rfe des K\xFCnstler-Headerbilds beim Scrollen nach unten.",
         artistScrollBrightness: "Helligkeit des K\xFCnstler-Headerbilds beim Scrollen nach unten.",
         performanceMode: "Schaltet die SVG-Liquid-Glass-Brechung aus und nutzt stattdessen einfache Unsch\xE4rfe - leichter f\xFCr die GPU.",
+        fullGlass: "Bricht und spiegelt an allen vier Kanten mit gekr\xFCmmtem Glas statt nur an ein bis zwei. Braucht mehr Leistung.",
         glassBlur: "Backdrop-Unsch\xE4rfe hinter Liquid-Glass-Fl\xE4chen.",
         popupBounce: "Federnde Animation, wenn Popups und Men\xFCs ge\xF6ffnet werden.",
         newHomescreenLayout: "Packt Startseiten-Sektionen in Glass-Karten und r\xE4umt die Kartenh\xF6hen auf.",
@@ -3982,6 +4296,20 @@
     localStorage.setItem(LANGUAGE_KEY, mode);
     window.dispatchEvent(new Event("liquifyLanguageChanged"));
   }
+  var FULL_GLASS_COPY = {
+    ru: { label: "\u041F\u043E\u043B\u043D\u044B\u0439 \u044D\u0444\u0444\u0435\u043A\u0442 \u0441\u0442\u0435\u043A\u043B\u0430:", tip: "\u041F\u0440\u0435\u043B\u043E\u043C\u043B\u044F\u0435\u0442 \u0438 \u043E\u0442\u0440\u0430\u0436\u0430\u0435\u0442 \u043F\u043E \u0432\u0441\u0435\u043C \u0447\u0435\u0442\u044B\u0440\u0451\u043C \u043A\u0440\u0430\u044F\u043C \u0438\u0437\u043E\u0433\u043D\u0443\u0442\u044B\u043C \u0441\u0442\u0435\u043A\u043B\u043E\u043C, \u0430 \u043D\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E \u043E\u0434\u043D\u043E\u043C\u0443-\u0434\u0432\u0443\u043C. \u0422\u0440\u0435\u0431\u0443\u0435\u0442 \u0431\u043E\u043B\u044C\u0448\u0435 \u043F\u0440\u043E\u0438\u0437\u0432\u043E\u0434\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u0438." },
+    es: { label: "Efecto de cristal completo:", tip: "Refracta y refleja en los cuatro bordes con cristal curvado, en lugar de solo en uno o dos. Requiere m\xE1s rendimiento." },
+    pt: { label: "Efeito de vidro completo:", tip: "Refrata e reflete nas quatro bordas com vidro curvo, em vez de s\xF3 em uma ou duas. Exige mais desempenho." },
+    tr: { label: "Tam cam efekti:", tip: "Yaln\u0131zca bir veya iki kenarda de\u011Fil, d\xF6rt kenar\u0131n hepsinde kavisli camla k\u0131r\u0131lma ve yans\u0131ma yapar. Daha fazla performans gerektirir." },
+    hi: { label: "\u092A\u0942\u0930\u093E \u0917\u094D\u0932\u093E\u0938 \u0907\u092B\u093C\u0947\u0915\u094D\u091F:", tip: "\u0938\u093F\u0930\u094D\u092B\u093C \u090F\u0915-\u0926\u094B \u0915\u093F\u0928\u093E\u0930\u094B\u0902 \u0915\u0947 \u092C\u091C\u093E\u092F \u091A\u093E\u0930\u094B\u0902 \u0915\u093F\u0928\u093E\u0930\u094B\u0902 \u092A\u0930 \u0918\u0941\u092E\u093E\u0935\u0926\u093E\u0930 \u0917\u094D\u0932\u093E\u0938 \u0938\u0947 \u0905\u092A\u0935\u0930\u094D\u0924\u0928 \u0914\u0930 \u092A\u094D\u0930\u0924\u093F\u092C\u093F\u0902\u092C \u0926\u093F\u0916\u093E\u0924\u093E \u0939\u0948\u0964 \u091C\u093C\u094D\u092F\u093E\u0926\u093E \u092A\u0930\u092B\u093C\u0949\u0930\u094D\u092E\u0947\u0902\u0938 \u091A\u093E\u0939\u093F\u090F\u0964" },
+    sv: { label: "Full glaseffekt:", tip: "Bryter och speglar ljuset i alla fyra kanter med b\xF6jt glas i st\xE4llet f\xF6r bara en eller tv\xE5. Kr\xE4ver mer prestanda." },
+    ja: { label: "\u30D5\u30EB\u30AC\u30E9\u30B9\u52B9\u679C:", tip: "1\u301C2\u8FBA\u3060\u3051\u3067\u306A\u304F\u30014\u8FBA\u3059\u3079\u3066\u3067\u66F2\u9762\u30AC\u30E9\u30B9\u306E\u5C48\u6298\u3068\u53CD\u5C04\u3092\u8868\u793A\u3057\u307E\u3059\u3002\u3088\u308A\u9AD8\u3044\u6027\u80FD\u304C\u5FC5\u8981\u3067\u3059\u3002" },
+    zh: { label: "\u5B8C\u6574\u73BB\u7483\u6548\u679C:", tip: "\u5728\u5168\u90E8\u56DB\u6761\u8FB9\u4E0A\u4EE5\u5F27\u5F62\u73BB\u7483\u6298\u5C04\u548C\u53CD\u5C04\uFF0C\u800C\u4E0D\u53EA\u662F\u4E00\u4E24\u6761\u8FB9\u3002\u9700\u8981\u66F4\u9AD8\u7684\u6027\u80FD\u3002" },
+    ko: { label: "\uC804\uCCB4 \uAE00\uB798\uC2A4 \uD6A8\uACFC:", tip: "\uD55C\uB450 \uAC00\uC7A5\uC790\uB9AC\uB9CC\uC774 \uC544\uB2C8\uB77C \uB124 \uAC00\uC7A5\uC790\uB9AC \uBAA8\uB450\uC5D0\uC11C \uACE1\uBA74 \uC720\uB9AC\uB85C \uAD74\uC808\uD558\uACE0 \uBC18\uC0AC\uD569\uB2C8\uB2E4. \uB354 \uB9CE\uC740 \uC131\uB2A5\uC774 \uD544\uC694\uD569\uB2C8\uB2E4." }
+  };
+  for (const [lang, copy] of Object.entries(FULL_GLASS_COPY)) {
+    liquifyTranslations[lang] = deepMerge(liquifyTranslations[lang] || {}, { ui: { fullGlass: copy.label }, tooltips: { fullGlass: copy.tip } });
+  }
   function getTranslation() {
     const lang = getClientLanguage();
     return deepMerge(settingsCopy, liquifyTranslations[lang] || liquifyTranslations.en);
@@ -4275,15 +4603,15 @@
         if (overlay) {
           overlay.classList.remove("overlay-visible");
           overlay.classList.add("overlay-closing");
-          document.querySelectorAll("body > .liquifyTooltipPopup, body > .liquifySectionNavScrollBtn").forEach((el) => {
-            el.style.display = "none";
+          document.querySelectorAll("body > .liquifyTooltipPopup, body > .liquifySectionNavScrollBtn").forEach((el2) => {
+            el2.style.display = "none";
           });
           setTimeout(() => {
             try {
               ReactDOM.unmountComponentAtNode(overlay.querySelector("div"));
             } catch {
             }
-            document.querySelectorAll("body > .liquifyTooltipPopup, body > .liquifySectionNavScrollBtn").forEach((el) => el.remove());
+            document.querySelectorAll("body > .liquifyTooltipPopup, body > .liquifySectionNavScrollBtn").forEach((el2) => el2.remove());
             overlay.remove();
           }, 400);
         }
@@ -4461,8 +4789,8 @@ ${HEADER_IMAGE} {
     sharpenPlaybarCover();
   }
   function applyComfyCoverArt(setDefaultRadius = true) {
-    const enabled = readLS(CCA_ENABLED_KEY, CCA_DEFAULTS.enabled);
-    if (enabled === "hide") {
+    const enabled2 = readLS(CCA_ENABLED_KEY, CCA_DEFAULTS.enabled);
+    if (enabled2 === "hide") {
       updateStyle("liquify-comfy-cover-art", "");
       if (setDefaultRadius) {
         localStorage.setItem(PLAYBAR_COVER_BORDER_RADIUS_KEY, "12");
@@ -4725,10 +5053,10 @@ ${HEADER_IMAGE} {
     let card = null;
     let lastUri = "";
     const PLAYABLE_URI = /^spotify:(track|episode|local):/;
-    function isPlayableEntry(track) {
-      const uri = track?.uri;
+    function isPlayableEntry(track2) {
+      const uri = track2?.uri;
       if (typeof uri !== "string" || !PLAYABLE_URI.test(uri)) return false;
-      return !!String(track?.metadata?.title || "").trim();
+      return !!String(track2?.metadata?.title || "").trim();
     }
     function getNextTrack() {
       try {
@@ -4744,9 +5072,9 @@ ${HEADER_IMAGE} {
         return null;
       }
     }
-    function extractImageUrl(track) {
+    function extractImageUrl(track2) {
       try {
-        const meta = track.metadata || {};
+        const meta = track2.metadata || {};
         if (meta.image_url) return meta.image_url;
         if (meta.image_xlarge_url) return meta.image_xlarge_url;
         if (meta.image_large_url) return meta.image_large_url;
@@ -4875,17 +5203,17 @@ ${HEADER_IMAGE} {
     }
     const WIDTH_MS = 400;
     let marqueeTimer = 0;
-    function fitWidth(el, wraps) {
+    function fitWidth(el2, wraps) {
       wraps.forEach(resetMarquee);
-      const from = el.getBoundingClientRect().width;
-      el.style.width = "";
-      const to = el.getBoundingClientRect().width;
+      const from = el2.getBoundingClientRect().width;
+      el2.style.width = "";
+      const to = el2.getBoundingClientRect().width;
       const animate = from > 0 && Math.abs(from - to) > 0.5;
       if (animate) {
-        el.style.width = `${from}px`;
-        void el.offsetWidth;
+        el2.style.width = `${from}px`;
+        void el2.offsetWidth;
       }
-      el.style.width = `${to}px`;
+      el2.style.width = `${to}px`;
       window.clearTimeout(marqueeTimer);
       marqueeTimer = window.setTimeout(() => wraps.forEach(setupMarquee), animate ? WIDTH_MS + 20 : 0);
     }
@@ -4917,20 +5245,20 @@ ${HEADER_IMAGE} {
       const artistUri = allArtists[0]?.uri || "";
       const imageRaw = meta.image_url || meta.image_xlarge_url || meta.image_large_url || meta.image_small_url || "";
       const image = resolveSpotifyImage(imageRaw);
-      const el = ensureCard();
-      if (!el) return;
-      const coverEl = el.querySelector(".nsc-cover");
-      const titleLink = el.querySelector(".nsc-title-link");
-      const artistInner = el.querySelector(".nsc-artist-wrap .nsc-marquee-inner");
-      const titleWrap = el.querySelector(".nsc-title-wrap");
-      const artistWrap = el.querySelector(".nsc-artist-wrap");
+      const el2 = ensureCard();
+      if (!el2) return;
+      const coverEl = el2.querySelector(".nsc-cover");
+      const titleLink = el2.querySelector(".nsc-title-link");
+      const artistInner = el2.querySelector(".nsc-artist-wrap .nsc-marquee-inner");
+      const titleWrap = el2.querySelector(".nsc-title-wrap");
+      const artistWrap = el2.querySelector(".nsc-artist-wrap");
       if (coverEl) {
-        const frame2 = coverEl.parentElement;
+        const frame3 = coverEl.parentElement;
         if (image) {
           if (coverEl.getAttribute("src") !== image) coverEl.src = image;
-          if (frame2.style.display) frame2.style.display = "";
-        } else if (frame2.style.display !== "none") {
-          frame2.style.display = "none";
+          if (frame3.style.display) frame3.style.display = "";
+        } else if (frame3.style.display !== "none") {
+          frame3.style.display = "none";
         }
         const dataUri = albumUri || uri;
         if (dataUri && coverEl.getAttribute("data-uri") !== dataUri) coverEl.setAttribute("data-uri", dataUri);
@@ -4963,11 +5291,11 @@ ${HEADER_IMAGE} {
           artistInner.appendChild(artistContainer);
         }
       }
-      el.classList.toggle("nsc-hidden", false);
+      el2.classList.toggle("nsc-hidden", false);
       repositionCard();
       if (uri !== lastUri) {
         lastUri = uri;
-        fitWidth(el, [titleWrap, artistWrap].filter(Boolean));
+        fitWidth(el2, [titleWrap, artistWrap].filter(Boolean));
         repositionCard();
       }
     }
@@ -5006,15 +5334,15 @@ ${HEADER_IMAGE} {
     let barObserver = null;
     let lastBar = null;
     function watchPlayerBar() {
-      const el = document.querySelector(PLAYER_BAR_FADE);
-      if (el === lastBar) return;
-      lastBar = el;
+      const el2 = document.querySelector(PLAYER_BAR_FADE);
+      if (el2 === lastBar) return;
+      lastBar = el2;
       barObserver?.disconnect();
       barObserver = null;
-      const apply2 = () => card?.classList.toggle("nsc-cinema-hidden", !!el?.classList.contains(PLAYER_BAR_HIDDEN));
-      if (el) {
+      const apply2 = () => card?.classList.toggle("nsc-cinema-hidden", !!el2?.classList.contains(PLAYER_BAR_HIDDEN));
+      if (el2) {
         barObserver = new MutationObserver(apply2);
-        barObserver.observe(el, { attributes: true, attributeFilter: ["class"] });
+        barObserver.observe(el2, { attributes: true, attributeFilter: ["class"] });
       }
       apply2();
     }
@@ -5095,13 +5423,13 @@ ${HEADER_IMAGE} {
     const ctx = item?.contextTrack || item;
     return ctx?.uri || item?.uri || "";
   };
-  function flipper(slotSelector, enabled) {
+  function flipper(slotSelector, enabled2) {
     let lastSrc = "";
     let running = [];
     let overlay = null;
     let token = 0;
     const image = () => document.querySelector(`${slotSelector} img:not(.${OVERLAY_CLASS})`);
-    const stop2 = () => {
+    const stop3 = () => {
       for (const a of running) a.cancel();
       running = [];
       overlay?.remove();
@@ -5111,14 +5439,14 @@ ${HEADER_IMAGE} {
       lastSrc = srcOf(image()) || lastSrc;
     };
     const turnIn = (slot, turn, dir, mine) => {
-      const start3 = performance.now();
+      const start4 = performance.now();
       const ready = () => {
         const img = image();
         return !!img && srcOf(img) !== lastSrc && img.complete && img.naturalWidth > 0;
       };
       const go = () => {
         if (mine !== token) return;
-        if (!ready() && performance.now() - start3 < LOAD_WAIT_MS) {
+        if (!ready() && performance.now() - start4 < LOAD_WAIT_MS) {
           requestAnimationFrame(go);
           return;
         }
@@ -5148,10 +5476,10 @@ ${HEADER_IMAGE} {
         if (!running.length && !overlay) remember2();
       },
       flip(dir) {
-        stop2();
+        stop3();
         const mine = ++token;
         const slot = document.querySelector(slotSelector);
-        if (!slot || !enabled() || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (!slot || !enabled2() || matchMedia("(prefers-reduced-motion: reduce)").matches) {
           remember2();
           return;
         }
@@ -5231,7 +5559,7 @@ ${HEADER_IMAGE} {
   function installCoverSwipe() {
     (() => {
       const anyWin = window;
-      const STYLE_ID20 = "cs-cover-swipe";
+      const STYLE_ID21 = "cs-cover-swipe";
       const TRACK_ID = "cs-track";
       const HOST_CLASS = "cs-host";
       const TRAVEL = 2;
@@ -5252,10 +5580,10 @@ ${HEADER_IMAGE} {
       const CONTAINER_SEL = ".main-nowPlayingView-coverArtContainer";
       const SPOTIFY_COVER_SEL = ".main-nowPlayingView-coverArtVisualEnhancement";
       const SIDEBAR_SEL = ".Root__right-sidebar";
-      document.getElementById(STYLE_ID20)?.remove();
+      document.getElementById(STYLE_ID21)?.remove();
       anyWin.__coverSwipeOff?.();
       const style = document.createElement("style");
-      style.id = STYLE_ID20;
+      style.id = STYLE_ID21;
       style.textContent = `
         ${CONTAINER_SEL}.${HOST_CLASS} > ${SPOTIFY_COVER_SEL} {
             visibility: hidden !important;
@@ -5357,17 +5685,17 @@ ${HEADER_IMAGE} {
     `;
       document.head.appendChild(style);
       anyWin.liquifyCoverSwipeDebug = () => {
-        const start3 = document.querySelector(CONTAINER_SEL);
-        if (!start3) return "cover container not found";
+        const start4 = document.querySelector(CONTAINER_SEL);
+        if (!start4) return "cover container not found";
         const rows = [];
-        for (let el = start3; el && el !== document.documentElement; el = el.parentElement) {
-          const cs = getComputedStyle(el);
+        for (let el2 = start4; el2 && el2 !== document.documentElement; el2 = el2.parentElement) {
+          const cs = getComputedStyle(el2);
           const clips = cs.overflowX !== "visible";
           const containing = cs.transform !== "none" || cs.filter !== "none" || cs.backdropFilter !== "none" || cs.contain !== "none";
           if (!clips && !containing) continue;
-          const r = el.getBoundingClientRect();
+          const r = el2.getBoundingClientRect();
           rows.push({
-            el: el.className || el.tagName,
+            el: el2.className || el2.tagName,
             overflowX: cs.overflowX,
             clipMargin: cs.overflowClipMargin || "",
             transform: cs.transform === "none" ? "" : "yes",
@@ -5377,7 +5705,7 @@ ${HEADER_IMAGE} {
             right: Math.round(r.right)
           });
         }
-        return { coverBox: start3.getBoundingClientRect().toJSON(), clippers: rows };
+        return { coverBox: start4.getBoundingClientRect().toJSON(), clippers: rows };
       };
       const trackToImageUrl = (t) => {
         if (!t) return "";
@@ -5430,10 +5758,10 @@ ${HEADER_IMAGE} {
       const getNextCoverUrl = () => {
         const url = trackToImageUrl(getNextItem());
         if (url) return url;
-        const el = document.querySelector("#liquify-next-song-card .nsc-cover");
-        if (!el) return "";
-        if (el.tagName === "IMG") return el.src;
-        const m2 = getComputedStyle(el).backgroundImage.match(/url\(["']?(.+?)["']?\)/);
+        const el2 = document.querySelector("#liquify-next-song-card .nsc-cover");
+        if (!el2) return "";
+        if (el2.tagName === "IMG") return el2.src;
+        const m2 = getComputedStyle(el2).backgroundImage.match(/url\(["']?(.+?)["']?\)/);
         return m2 ? m2[1] : "";
       };
       const getPrevCoverUrl = () => trackToImageUrl(getPrevItem());
@@ -5441,7 +5769,7 @@ ${HEADER_IMAGE} {
       const getPrevUri = () => trackToUri(getPrevItem());
       let prevUrl = "", currentUrl = "", nextUrl = "";
       let prevUri = "", currentUri = "", nextUri = "";
-      let track = null, clip = null, prevSlot = null, currentSlot = null, nextSlot = null;
+      let track2 = null, clip = null, prevSlot = null, currentSlot = null, nextSlot = null;
       let mountedContainer = null, origPosition = "";
       let canvasVisible = false;
       let animating = false;
@@ -5460,7 +5788,7 @@ ${HEADER_IMAGE} {
         face.style.backgroundImage = url ? `url("${sharp(url)}")` : "";
       };
       const syncFromTruth = () => {
-        if (!track) return;
+        if (!track2) return;
         const realUri = getCurrentUri();
         const realUrl = getCurrentCoverUrl();
         if (realUri && realUri !== currentUri) {
@@ -5507,9 +5835,9 @@ ${HEADER_IMAGE} {
         return cs.display !== "none" && cs.visibility !== "hidden";
       };
       const checkCanvasVisible = () => {
-        const el = document.querySelector(CANVAS_SEL);
-        if (hasMountedCanvasMedia(el)) {
-          const cs = getComputedStyle(el);
+        const el2 = document.querySelector(CANVAS_SEL);
+        if (hasMountedCanvasMedia(el2)) {
+          const cs = getComputedStyle(el2);
           if (cs.display !== "none" && cs.visibility !== "hidden") return true;
         }
         return checkVideoVisible();
@@ -5520,29 +5848,29 @@ ${HEADER_IMAGE} {
       let unclipped = [];
       const unclipAncestors = (from) => {
         clearUnclipped();
-        const stop2 = document.querySelector(SIDEBAR_SEL);
-        for (let el = from; el && el !== stop2; el = el.parentElement) {
-          const cs = getComputedStyle(el);
+        const stop3 = document.querySelector(SIDEBAR_SEL);
+        for (let el2 = from; el2 && el2 !== stop3; el2 = el2.parentElement) {
+          const cs = getComputedStyle(el2);
           if (cs.overflowX === "visible") continue;
-          el.classList.add(UNCLIP_CLASS);
-          if (!/auto|scroll/.test(cs.overflowY)) el.classList.add(UNCLIP_BOTH_CLASS);
-          unclipped.push(el);
+          el2.classList.add(UNCLIP_CLASS);
+          if (!/auto|scroll/.test(cs.overflowY)) el2.classList.add(UNCLIP_BOTH_CLASS);
+          unclipped.push(el2);
         }
       };
       const clearUnclipped = () => {
-        for (const el of unclipped) el.classList.remove(UNCLIP_CLASS, UNCLIP_BOTH_CLASS);
+        for (const el2 of unclipped) el2.classList.remove(UNCLIP_CLASS, UNCLIP_BOTH_CLASS);
         unclipped = [];
       };
       const mount3 = (container) => {
-        if (track) return;
+        if (track2) return;
         mountedContainer = container;
         container.classList.add(HOST_CLASS);
         origPosition = container.style.position;
         if (getComputedStyle(container).position === "static") {
           container.style.position = "relative";
         }
-        track = document.createElement("div");
-        track.id = TRACK_ID;
+        track2 = document.createElement("div");
+        track2.id = TRACK_ID;
         clip = document.createElement("div");
         clip.className = "cs-clip";
         prevSlot = Object.assign(document.createElement("div"), { className: "cs-slot cs-prev" });
@@ -5552,8 +5880,8 @@ ${HEADER_IMAGE} {
           slot.appendChild(Object.assign(document.createElement("div"), { className: "cs-face" }));
         }
         clip.append(prevSlot, currentSlot, nextSlot);
-        track.appendChild(clip);
-        container.appendChild(track);
+        track2.appendChild(clip);
+        container.appendChild(track2);
         unclipAncestors(container);
         currentUrl = getCurrentCoverUrl();
         currentUri = getCurrentUri();
@@ -5566,8 +5894,8 @@ ${HEADER_IMAGE} {
         setSlot(nextSlot, nextUrl);
         canvasVisible = checkCanvasVisible();
         if (canvasVisible) {
-          track.classList.add("cs-hidden");
-          track.style.display = "none";
+          track2.classList.add("cs-hidden");
+          track2.style.display = "none";
           container.style.position = origPosition;
         }
         canvasPoll = setInterval(updateCanvasState, 150);
@@ -5588,7 +5916,7 @@ ${HEADER_IMAGE} {
         }
       };
       const unmount = () => {
-        if (!track) return;
+        if (!track2) return;
         if (canvasPoll) clearInterval(canvasPoll);
         canvasPoll = null;
         if (revealTimer) clearTimeout(revealTimer);
@@ -5597,62 +5925,62 @@ ${HEADER_IMAGE} {
         nextObserver = null;
         canvasObserver?.disconnect();
         canvasObserver = null;
-        track.remove();
+        track2.remove();
         mountedContainer?.classList.remove(HOST_CLASS);
         if (mountedContainer && document.body.contains(mountedContainer)) {
           mountedContainer.style.position = origPosition;
         }
-        track = clip = prevSlot = currentSlot = nextSlot = null;
+        track2 = clip = prevSlot = currentSlot = nextSlot = null;
         mountedContainer = null;
         animating = false;
         canvasVisible = false;
         clearUnclipped();
       };
       const hideTrackForCanvas = () => {
-        if (!track) return;
+        if (!track2) return;
         if (animating) {
           setTimeout(() => {
             if (canvasVisible) hideTrackForCanvas();
           }, TOTAL);
           return;
         }
-        const r = track.getBoundingClientRect();
-        track.style.position = "fixed";
-        track.style.inset = "auto";
-        track.style.left = `${r.left}px`;
-        track.style.top = `${r.top}px`;
-        track.style.width = `${r.width}px`;
-        track.style.height = `${r.height}px`;
+        const r = track2.getBoundingClientRect();
+        track2.style.position = "fixed";
+        track2.style.inset = "auto";
+        track2.style.left = `${r.left}px`;
+        track2.style.top = `${r.top}px`;
+        track2.style.width = `${r.width}px`;
+        track2.style.height = `${r.height}px`;
         if (mountedContainer) mountedContainer.style.position = origPosition;
-        track.classList.add("cs-hidden");
+        track2.classList.add("cs-hidden");
         setTimeout(() => {
-          if (!track || !canvasVisible) return;
-          track.style.display = "none";
+          if (!track2 || !canvasVisible) return;
+          track2.style.display = "none";
         }, CANVAS_FADE + 50);
       };
       const revealTrackAfterCanvas = () => {
-        if (!track) return;
+        if (!track2) return;
         lastCanvasOffAt = Date.now();
         if (mountedContainer) mountedContainer.style.position = "relative";
-        track.style.position = "";
-        track.style.inset = "";
-        track.style.left = "";
-        track.style.top = "";
-        track.style.width = "";
-        track.style.height = "";
+        track2.style.position = "";
+        track2.style.inset = "";
+        track2.style.left = "";
+        track2.style.top = "";
+        track2.style.width = "";
+        track2.style.height = "";
         syncFromTruth();
-        track.style.display = "";
-        void track.offsetWidth;
+        track2.style.display = "";
+        void track2.offsetWidth;
         requestAnimationFrame(() => {
-          if (track && !canvasVisible) track.classList.remove("cs-hidden");
+          if (track2 && !canvasVisible) track2.classList.remove("cs-hidden");
         });
         [50, 200, 450].forEach((d2) => setTimeout(() => {
-          if (!track || canvasVisible || animating) return;
+          if (!track2 || canvasVisible || animating) return;
           syncFromTruth();
         }, d2));
       };
       const updateCanvasState = () => {
-        if (!track) return;
+        if (!track2) return;
         const visible = checkCanvasVisible();
         if (visible) {
           if (revealTimer) {
@@ -5666,14 +5994,14 @@ ${HEADER_IMAGE} {
           if (!canvasVisible || revealTimer) return;
           revealTimer = setTimeout(() => {
             revealTimer = null;
-            if (!track || checkCanvasVisible()) return;
+            if (!track2 || checkCanvasVisible()) return;
             canvasVisible = false;
             revealTrackAfterCanvas();
           }, CANVAS_GAP_GRACE);
         }
       };
       const swipe = (dir) => {
-        if (!track || animating || canvasVisible) return;
+        if (!track2 || animating || canvasVisible) return;
         const truthUri = getCurrentUri();
         const truthUrl = getCurrentCoverUrl();
         if (truthUri && truthUri !== currentUri) {
@@ -5704,9 +6032,9 @@ ${HEADER_IMAGE} {
             setSlot(prevSlot, prevUrl);
           }
         }
-        track.classList.add("cs-animating", dir === "next" ? "cs-going-next" : "cs-going-prev");
+        track2.classList.add("cs-animating", dir === "next" ? "cs-going-next" : "cs-going-prev");
         setTimeout(() => {
-          if (!track) return;
+          if (!track2) return;
           if (dir === "next") {
             prevUrl = currentUrl;
             prevUri = currentUri;
@@ -5721,17 +6049,17 @@ ${HEADER_IMAGE} {
           setSlot(prevSlot, prevUrl);
           setSlot(currentSlot, currentUrl);
           setSlot(nextSlot, nextUrl);
-          void track.offsetWidth;
-          track.classList.remove("cs-animating", "cs-going-next", "cs-going-prev");
+          void track2.offsetWidth;
+          track2.classList.remove("cs-animating", "cs-going-next", "cs-going-prev");
           animating = false;
           setTimeout(() => {
-            if (!track) return;
+            if (!track2) return;
             refreshAdjacent();
           }, 150);
         }, TOTAL + 20);
       };
       const swipeWithKnownTarget = (dir, newUrl, newUri) => {
-        if (!track || animating || canvasVisible) return;
+        if (!track2 || animating || canvasVisible) return;
         animating = true;
         if (dir === "next") {
           nextUrl = newUrl;
@@ -5742,9 +6070,9 @@ ${HEADER_IMAGE} {
           prevUri = newUri;
           setSlot(prevSlot, prevUrl);
         }
-        track.classList.add("cs-animating", dir === "next" ? "cs-going-next" : "cs-going-prev");
+        track2.classList.add("cs-animating", dir === "next" ? "cs-going-next" : "cs-going-prev");
         setTimeout(() => {
-          if (!track) return;
+          if (!track2) return;
           if (dir === "next") {
             prevUrl = currentUrl;
             prevUri = currentUri;
@@ -5759,17 +6087,17 @@ ${HEADER_IMAGE} {
           setSlot(prevSlot, prevUrl);
           setSlot(currentSlot, currentUrl);
           setSlot(nextSlot, nextUrl);
-          void track.offsetWidth;
-          track.classList.remove("cs-animating", "cs-going-next", "cs-going-prev");
+          void track2.offsetWidth;
+          track2.classList.remove("cs-animating", "cs-going-next", "cs-going-prev");
           animating = false;
           setTimeout(() => {
-            if (!track) return;
+            if (!track2) return;
             refreshAdjacent();
           }, 150);
         }, TOTAL + 20);
       };
       const crossfadeToNew = (newUrl, newUri) => {
-        if (!track || !clip || animating || canvasVisible) return;
+        if (!track2 || !clip || animating || canvasVisible) return;
         animating = true;
         const overlay = document.createElement("div");
         overlay.className = "cs-fade-overlay";
@@ -5778,7 +6106,7 @@ ${HEADER_IMAGE} {
         void overlay.offsetWidth;
         overlay.classList.add("cs-fade-in");
         setTimeout(() => {
-          if (!track) {
+          if (!track2) {
             overlay.remove();
             animating = false;
             return;
@@ -5837,7 +6165,7 @@ ${HEADER_IMAGE} {
       document.addEventListener("keydown", onKeyDown, true);
       const onSongChange = () => {
         songChangedAt = Date.now();
-        if (!track) return;
+        if (!track2) return;
         if (manualSkipPending) {
           manualSkipPending = false;
           if (manualSkipTimer) clearTimeout(manualSkipTimer);
@@ -5847,12 +6175,12 @@ ${HEADER_IMAGE} {
         if (canvasVisible) return;
         if (inCanvasGrace()) {
           setTimeout(() => {
-            if (track && !canvasVisible && !animating) syncFromTruth();
+            if (track2 && !canvasVisible && !animating) syncFromTruth();
           }, 200);
           return;
         }
         setTimeout(() => {
-          if (!track || canvasVisible || animating) return;
+          if (!track2 || canvasVisible || animating) return;
           const freshUri = getCurrentUri();
           const fresh = getCurrentCoverUrl();
           if (!freshUri || freshUri === currentUri) {
@@ -5894,11 +6222,11 @@ ${HEADER_IMAGE} {
         else if (noQueueSince === 0) noQueueSince = Date.now();
         const queueGone = !queueOk && noQueueSince !== 0 && Date.now() - noQueueSince >= QUEUE_GRACE;
         const shouldMount = !cinemaActive && !!container && !queueGone && getNpvCoverAnim() === "swipe";
-        if (!shouldMount && track) {
+        if (!shouldMount && track2) {
           unmount();
-        } else if (shouldMount && !track) {
+        } else if (shouldMount && !track2) {
           mount3(container);
-        } else if (track && container && !container.contains(track)) {
+        } else if (track2 && container && !container.contains(track2)) {
           unmount();
           mount3(container);
         }
@@ -5912,7 +6240,7 @@ ${HEADER_IMAGE} {
         if (player3) {
           player3.off?.("track", onSongChange);
         }
-        document.getElementById(STYLE_ID20)?.remove();
+        document.getElementById(STYLE_ID21)?.remove();
         delete anyWin.__coverSwipeOff;
       };
       onStop(() => anyWin.__coverSwipeOff?.());
@@ -5976,8 +6304,8 @@ ${HEADER_IMAGE} {
     return Boolean(host.Player?.isPlaying);
   }
   function isTyping(target) {
-    const el = target;
-    return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+    const el2 = target;
+    return !!el2 && (el2.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el2.tagName));
   }
 
   // src/settings/features/vinylCoverArt.ts
@@ -6283,14 +6611,14 @@ ${DISC}::after {
 
   // src/settings/features/lyricsTranslator.ts
   function installLyricsTranslator() {
-    const STORAGE_KEY2 = "liquify-lyrics-mode";
+    const STORAGE_KEY3 = "liquify-lyrics-mode";
     const LYRIC_LINE = ".J4_kkGYm5hjbZlztykxr";
     const LYRIC_TEXT = ".Dn2b5rh5_6c7YvX5uyak";
     const LYRIC_ACTIVE_CLASS = "lyrics-line--active";
     const CACHE = /* @__PURE__ */ new Map();
     const RESOLVED = /* @__PURE__ */ new Map();
     const LANG = (host.Locale?.language || navigator.language || "en").split("-")[0];
-    let mode = localStorage.getItem(STORAGE_KEY2) || "romanization";
+    let mode = localStorage.getItem(STORAGE_KEY3) || "romanization";
     const getFlags = (m2) => {
       const showTranslation = m2 === "translation" || m2 === "both";
       const showRoman = m2 === "romanization" || m2 === "both";
@@ -6371,7 +6699,7 @@ ${DISC}::after {
     };
     const removeAllContainers = () => {
       try {
-        document.querySelectorAll(".sp-lyric-translation").forEach((el) => el.remove());
+        document.querySelectorAll(".sp-lyric-translation").forEach((el2) => el2.remove());
       } catch {
       }
     };
@@ -6432,8 +6760,8 @@ ${DISC}::after {
           container.appendChild(rspan);
           parent.appendChild(container);
         }
-        const active = parent.classList.contains(LYRIC_ACTIVE_CLASS);
-        const color2 = active ? "var(--lyrics-color-active)" : "var(--lyrics-color-inactive)";
+        const active2 = parent.classList.contains(LYRIC_ACTIVE_CLASS);
+        const color2 = active2 ? "var(--lyrics-color-active)" : "var(--lyrics-color-inactive)";
         const tEl = container.querySelector(".sp-lyric-translation-text");
         const rEl = container.querySelector(".sp-lyric-translation-roman");
         if (tEl) tEl.style.color = color2;
@@ -6479,13 +6807,13 @@ ${DISC}::after {
         void processLyrics();
       });
     };
-    const start3 = () => {
+    const start4 = () => {
       if (observer4) return;
       observer4 = new MutationObserver(() => scheduleProcessLyrics());
       observer4.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
       scheduleProcessLyrics();
     };
-    const stop2 = () => {
+    const stop3 = () => {
       try {
         observer4?.disconnect();
       } catch {
@@ -6503,26 +6831,26 @@ ${DISC}::after {
         CACHE.clear();
         RESOLVED.clear();
       }
-      localStorage.setItem(STORAGE_KEY2, next);
-      if (next === "off") stop2();
+      localStorage.setItem(STORAGE_KEY3, next);
+      if (next === "off") stop3();
       else {
         try {
-          document.querySelectorAll(".sp-lyric-translation").forEach((el) => {
-            delete el.dataset.translated;
-            delete el.dataset.translating;
+          document.querySelectorAll(".sp-lyric-translation").forEach((el2) => {
+            delete el2.dataset.translated;
+            delete el2.dataset.translating;
           });
         } catch {
         }
-        start3();
+        start4();
         scheduleProcessLyrics();
       }
     };
-    if (mode !== "off") start3();
+    if (mode !== "off") start4();
     window.addEventListener("liquifyLyricsModeChange", () => {
-      const next = localStorage.getItem(STORAGE_KEY2) || "romanization";
+      const next = localStorage.getItem(STORAGE_KEY3) || "romanization";
       setMode(next);
     });
-    return { setMode, start: start3, stop: stop2, getMode: () => mode };
+    return { setMode, start: start4, stop: stop3, getMode: () => mode };
   }
 
   // src/settings/features/nowPlayingViewCover.ts
@@ -6540,7 +6868,7 @@ ${DISC}::after {
     const COVER_SLOT = ".main-nowPlayingView-canvasContainer";
     const CANVAS_VIDEO = ".main-nowPlayingView-canvasVisualEnhancement video";
     const COVER_CLASS = "liquify-npv-cover";
-    const STYLE_ID20 = "liquify-npv-cover-style";
+    const STYLE_ID21 = "liquify-npv-cover-style";
     function getMode() {
       return readLS(NPVC_MODE_KEY, NPVC_DEFAULTS.mode);
     }
@@ -6564,18 +6892,18 @@ ${DISC}::after {
     function removeCover() {
       const covers = document.querySelectorAll(`.${COVER_CLASS}:not(.is-leaving)`);
       if (covers.length === 0) return;
-      covers.forEach((el) => el.classList.add("is-leaving"));
+      covers.forEach((el2) => el2.classList.add("is-leaving"));
       setTimeout(() => {
-        covers.forEach((el) => el.remove());
-        if (!document.querySelector(`.${COVER_CLASS}`)) updateStyle(STYLE_ID20, "");
+        covers.forEach((el2) => el2.remove());
+        if (!document.querySelector(`.${COVER_CLASS}`)) updateStyle(STYLE_ID21, "");
       }, LEAVE_MS);
     }
     function placeCover(parent, mode) {
       if (!parent) return;
       const src = coverUrl();
       let cover2 = parent.querySelector(`:scope > .${COVER_CLASS}:not(.is-leaving)`);
-      document.querySelectorAll(`.${COVER_CLASS}`).forEach((el) => {
-        if (el !== cover2) el.remove();
+      document.querySelectorAll(`.${COVER_CLASS}`).forEach((el2) => {
+        if (el2 !== cover2) el2.remove();
       });
       if (!cover2) {
         cover2 = document.createElement("div");
@@ -6694,7 +7022,7 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
       }
       const parent = mode === "trackInfo" ? document.querySelector(TITLE_BOX) : mode === "outsideTrackInfo" ? document.querySelector(TITLE_ROW) : document.querySelector(COVER_SLOT);
       placeCover(parent, mode);
-      updateStyle(STYLE_ID20, css(mode));
+      updateStyle(STYLE_ID21, css(mode));
     }
     (async () => {
       while (typeof host.Player?.on !== "function") await sleep(300);
@@ -6714,8 +7042,8 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   // src/settings/features/actionBarBox.ts
   var STYLE_ID7 = "liquify-action-bar-box-style";
   var ACTION_BAR = ".main-actionBar-ActionBar";
-  function updateActionBarBoxCss(show) {
-    const css = show ? "" : `${ACTION_BAR} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
+  function updateActionBarBoxCss(show2) {
+    const css = show2 ? "" : `${ACTION_BAR} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
     updateStyle(STYLE_ID7, css);
   }
   function applyActionBarBox(mode) {
@@ -6959,8 +7287,8 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
 
   // src/settings/features/compactPlayer.ts
   var STYLE_ID12 = "liquify-compact-player-style";
-  function updateCss(enabled) {
-    const css = enabled ? [
+  function updateCss(enabled2) {
+    const css = enabled2 ? [
       `${PLAYER_BAR} { height: 65px !important; border-radius: 20px !important; }`,
       ".main-nowPlayingBar-container, .main-nowPlayingBar-nowPlayingBar { height: 50px !important; }",
       ".main-nowPlayingBar-center { width: 60% !important; }",
@@ -7015,8 +7343,8 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   // src/settings/features/playlistHeader.ts
   var STYLE_ID13 = "liquify-playlist-header-style";
   var HEADER = ".main-entityHeader-container";
-  function updatePlaylistHeaderCss(show) {
-    const css = show ? "" : `${HEADER} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
+  function updatePlaylistHeaderCss(show2) {
+    const css = show2 ? "" : `${HEADER} { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important; }`;
     updateStyle(STYLE_ID13, css);
   }
   function applyPlaylistHeader(mode) {
@@ -7047,14 +7375,14 @@ ${CANVAS_VIDEO} { filter: blur(${getBlur()}px); }`;
   var TRANSPORT_BUTTONS = [PLAY, BACK, FORWARD];
   var TRANSPORT = TRANSPORT_BUTTONS.join(", ");
   var SKIPS = `${BACK}, ${FORWARD}`;
-  var eachTransport = (suffix) => TRANSPORT_BUTTONS.map((selector) => selector + suffix).join(", ");
+  var eachTransport = (suffix) => TRANSPORT_BUTTONS.map((selector2) => selector2 + suffix).join(", ");
   var SKIP_ROW = `<g class="${ICON}__nudge"><g class="${ICON}__row" fill="currentColor" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path class="${ICON}__in" d="M-6.4 5.6 1.6 12 -6.4 18.4Z"/><path d="M3.2 5.6 11.2 12 3.2 18.4Z"/><path class="${ICON}__out" d="M12.8 5.6 20.8 12 12.8 18.4Z"/></g></g>`;
-  var svg = (body) => `<svg class="${ICON}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
+  var svg2 = (body) => `<svg class="${ICON}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
   var PLAY_SHAPE = `<g fill="currentColor" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"><path class="${ICON}__a" d="M9.4 6.6 L13.5 9.3 L13.5 14.7 L9.4 17.4 Z"/><path class="${ICON}__b" d="M13.5 9.3 L17.6 12 L17.6 12 L13.5 14.7 Z"/></g>`;
   var CONTROLS = [
-    [PLAY, svg(PLAY_SHAPE)],
-    [FORWARD, svg(SKIP_ROW)],
-    [BACK, svg(`<g transform="translate(24 0) scale(-1 1)">${SKIP_ROW}</g>`)]
+    [PLAY, svg2(PLAY_SHAPE)],
+    [FORWARD, svg2(SKIP_ROW)],
+    [BACK, svg2(`<g transform="translate(24 0) scale(-1 1)">${SKIP_ROW}</g>`)]
   ];
   var SCALE_PLAY_BUTTON = `${PLAY} span[class*="button-icon-only--small"] {
   transform: scale(1.45) !important;
@@ -7187,13 +7515,13 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
   var PRESS_GRACE_MS2 = 500;
   var RECONCILE_MS = 650;
   function setPlayingState(icon2, playing2) {
-    const el = icon2;
-    const pressedAt2 = Number(el.dataset.liquifyPressed || 0);
+    const el2 = icon2;
+    const pressedAt2 = Number(el2.dataset.liquifyPressed || 0);
     if (pressedAt2) {
       if (icon2.classList.contains(PLAYING) !== playing2 && performance.now() - pressedAt2 < PRESS_GRACE_MS2) {
         return;
       }
-      delete el.dataset.liquifyPressed;
+      delete el2.dataset.liquifyPressed;
     }
     icon2.classList.toggle(PLAYING, playing2);
   }
@@ -7202,11 +7530,11 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
       removeIcons();
       return;
     }
-    for (const [selector, markup] of CONTROLS) {
-      const button2 = document.querySelector(selector);
+    for (const [selector2, markup] of CONTROLS) {
+      const button2 = document.querySelector(selector2);
       if (!button2) continue;
       const icon2 = ensureIcon(button2, markup);
-      if (selector === PLAY) setPlayingState(icon2, isPlaying(button2));
+      if (selector2 === PLAY) setPlayingState(icon2, isPlaying(button2));
     }
   }
   function installPressFeedback(win) {
@@ -7290,8 +7618,8 @@ ${eachTransport(" svg")}, ${eachTransport(" path")} { fill: currentColor !import
   function ensureProgressBarHeightApplied() {
     applyCss5(readNum(PROGRESS_BAR_HEIGHT_KEY, PROGRESS_BAR_HEIGHT_DEFAULT));
   }
-  function setProgressBarCompat(enabled, reapplyRadius) {
-    localStorage.setItem(PROGRESS_BAR_COMPAT_KEY, enabled ? "on" : "off");
+  function setProgressBarCompat(enabled2, reapplyRadius) {
+    localStorage.setItem(PROGRESS_BAR_COMPAT_KEY, enabled2 ? "on" : "off");
     ensureProgressBarHeightApplied();
     reapplyRadius();
   }
@@ -7376,8 +7704,8 @@ ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
   var fitTimer = 0;
   var observer = null;
   var watched = null;
-  function scrollerOf(el) {
-    for (let node = el.parentElement; node; node = node.parentElement) {
+  function scrollerOf(el2) {
+    for (let node = el2.parentElement; node; node = node.parentElement) {
       const overflow = getComputedStyle(node).overflowY;
       if (overflow === "auto" || overflow === "scroll") return node;
     }
@@ -7422,14 +7750,14 @@ ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
     return mode === "custom" || mode === "default" ? mode : "fit";
   }
   function apply() {
-    const show = readLS(LYRICS_CARD_SHOW_KEY, "on") === "on";
+    const show2 = readLS(LYRICS_CARD_SHOW_KEY, "on") === "on";
     const mode = getLyricsCardHeightMode();
     let css = "";
-    if (!show) css = `${CARD} { display: none !important; }`;
+    if (!show2) css = `${CARD} { display: none !important; }`;
     else if (mode === "custom") css = `:root ${SIZED} { max-height: ${readNum(LYRICS_CARD_HEIGHT_KEY, LYRICS_CARD_HEIGHT_DEFAULT)}px; }`;
     else if (mode === "fit") css = `:root ${EXPANDED} { max-height: var(${FIT_VAR}, ${LYRICS_CARD_HEIGHT_DEFAULT}px); }`;
     updateStyle("liquify-lyrics-card", css);
-    if (show && mode === "fit") startFit();
+    if (show2 && mode === "fit") startFit();
     else stopFit();
   }
   function setLyricsCardShown(on) {
@@ -7532,8 +7860,8 @@ ${LINES_ROOT} ${LINE}:not(${EMPTY_LINE}) { margin-bottom: ${margin}px; }` : "";
   // src/settings/features/connectBar.ts
   var STYLE_ID17 = "liquify-connect-bar-style";
   var CONNECT_BAR_KEY = "liquify-connect-bar";
-  function updateConnectBarCss(show) {
-    updateStyle(STYLE_ID17, show ? "" : ".main-connectBar-connectBar { display: none !important; }");
+  function updateConnectBarCss(show2) {
+    updateStyle(STYLE_ID17, show2 ? "" : ".main-connectBar-connectBar { display: none !important; }");
   }
   function applyConnectBar(mode) {
     const m2 = mode === "show" ? "show" : "hide";
@@ -7916,12 +8244,12 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
     bar.dataset.fullH = String(fullH);
     const centre = fullH / 2;
     const piece = (kind, top, height, radius) => {
-      const el = document.createElement("span");
-      el.className = `liquify-eq-part liquify-eq-part--${kind}`;
-      el.style.top = top + "px";
-      el.style.height = height + "px";
-      el.style.borderRadius = radius;
-      return el;
+      const el2 = document.createElement("span");
+      el2.className = `liquify-eq-part liquify-eq-part--${kind}`;
+      el2.style.top = top + "px";
+      el2.style.height = height + "px";
+      el2.style.borderRadius = radius;
+      return el2;
     };
     const r = BAR_RADIUS;
     bar.append(
@@ -8036,12 +8364,12 @@ ${HOME_SHORTCUT}:hover [data-liquify-home-visualizer] {
           if (!homeSvgs.has(im)) createHomeVisualizer(im);
         });
       }
-      let queued = false;
+      let queued2 = false;
       const homeObserver = new MutationObserver(() => {
-        if (queued) return;
-        queued = true;
+        if (queued2) return;
+        queued2 = true;
         requestAnimationFrame(() => {
-          queued = false;
+          queued2 = false;
           updateHomeScreenVisualizer();
         });
       });
@@ -8272,7 +8600,7 @@ self.onmessage = (event) => {
   var CANVAS_CLASS = "liquify-playbar-eq";
   var PLAYBAR2 = ".Root__now-playing-bar";
   var HEIGHT = 40;
-  var CSS = `
+  var CSS2 = `
 .${CANVAS_CLASS} {
   position: absolute;
   bottom: 100%;
@@ -8342,8 +8670,8 @@ self.onmessage = (event) => {
     post({ type: "song", song: song2 });
     post({ type: "play", play: playback() });
   }
-  function start() {
-    updateStyle(STYLE_ID19, CSS);
+  function start2() {
+    updateStyle(STYLE_ID19, CSS2);
     mount();
     if (!stopSong) stopSong = watchSong((next) => {
       song2 = next;
@@ -8355,7 +8683,7 @@ self.onmessage = (event) => {
       sendColor();
     }, 1e3);
   }
-  function stop() {
+  function stop2() {
     stopSong?.();
     stopSong = null;
     stopPlay?.();
@@ -8367,10 +8695,10 @@ self.onmessage = (event) => {
     workerUrl2 = "";
     updateStyle(STYLE_ID19, "");
   }
-  onStop(stop);
+  onStop(stop2);
   function installPlaybarVisualizer() {
-    if (isEnabled()) start();
-    else stop();
+    if (isEnabled()) start2();
+    else stop2();
   }
   function setPlaybarEq(mode) {
     localStorage.setItem(PLAYBAR_EQ_KEY, mode === "on" ? "on" : "off");
@@ -8836,9 +9164,19 @@ self.onmessage = (event) => {
       -ms-overflow-style: none;
     }
     .liquifySectionNav::-webkit-scrollbar { width: 0; height: 0; display: none; }
+    @property --liquify-nav-fade-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+    @property --liquify-nav-fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+    .liquifySectionNav {
+      -webkit-mask-image: linear-gradient(to right, transparent calc(var(--liquify-nav-fade-l) * 0.6), #000 var(--liquify-nav-fade-l), #000 calc(100% - var(--liquify-nav-fade-r)), transparent calc(100% - var(--liquify-nav-fade-r) * 0.6));
+      mask-image: linear-gradient(to right, transparent calc(var(--liquify-nav-fade-l) * 0.6), #000 var(--liquify-nav-fade-l), #000 calc(100% - var(--liquify-nav-fade-r)), transparent calc(100% - var(--liquify-nav-fade-r) * 0.6));
+      transition: --liquify-nav-fade-l 0.3s ease, --liquify-nav-fade-r 0.3s ease;
+    }
+    .liquifySectionNavWrap.hasStart .liquifySectionNav { --liquify-nav-fade-l: 64px; }
+    .liquifySectionNavWrap.hasEnd .liquifySectionNav { --liquify-nav-fade-r: 64px; }
     .liquifySectionNavScrollBtn {
-      position: fixed;
-      z-index: 1000002;
+      position: absolute;
+      z-index: 2;
+      top: 10px;
       width: 30px;
       height: 28px;
       padding: 0;
@@ -8852,8 +9190,11 @@ self.onmessage = (event) => {
       background: transparent;
       box-shadow: var(--liquify-shadow);
       line-height: 1;
-      transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), box-shadow 0.28s ease, background-color 0.2s ease;
+      transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), box-shadow 0.28s ease, background-color 0.2s ease, opacity 0.25s ease;
     }
+    .liquifySectionNavScrollBtn.isLeft { left: 6px; }
+    .liquifySectionNavScrollBtn.isRight { right: 6px; }
+    .liquifySectionNavScrollBtn.isHidden { opacity: 0; transform: scale(0.7); pointer-events: none; }
     .liquifySectionNavScrollBtn svg {
       display: block;
       width: 14px;
@@ -9737,13 +10078,13 @@ self.onmessage = (event) => {
       }
       const id = requestAnimationFrame(() => {
         setReady(true);
-        const el = listRef.current;
-        if (!el) return;
-        const height = el.clientHeight;
+        const el2 = listRef.current;
+        if (!el2) return;
+        const height = el2.clientHeight;
         setViewportHeight(height);
         const index = rows.findIndex((f2) => f2.family === props.value);
         const top = index > 0 ? Math.max(0, index * ROW_HEIGHT - height / 2 + ROW_HEIGHT / 2) : 0;
-        el.scrollTop = top;
+        el2.scrollTop = top;
         setScrollTop(top);
       });
       return () => cancelAnimationFrame(id);
@@ -9798,9 +10139,9 @@ self.onmessage = (event) => {
       if (open && ready) loadFontPreviews(windowRows.map((f2) => f2.family));
     }, [open, ready, first, last, query, category]);
     const onListScroll = (e) => {
-      const el = e.currentTarget;
-      setScrollTop(el.scrollTop);
-      if (el.clientHeight !== viewportHeight) setViewportHeight(el.clientHeight);
+      const el2 = e.currentTarget;
+      setScrollTop(el2.scrollTop);
+      if (el2.clientHeight !== viewportHeight) setViewportHeight(el2.clientHeight);
     };
     const pick = (family) => {
       requestClose();
@@ -9921,11 +10262,11 @@ self.onmessage = (event) => {
     }, [props.open, requestClose]);
     React.useEffect(() => {
       if (!props.open) return;
-      let frame2 = 0;
+      let frame3 = 0;
       const onMove = (ev) => {
-        if (frame2) return;
-        frame2 = requestAnimationFrame(() => {
-          frame2 = 0;
+        if (frame3) return;
+        frame3 = requestAnimationFrame(() => {
+          frame3 = 0;
           const grid = gridRef.current;
           if (!grid) return;
           const inside = (r) => ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
@@ -9934,11 +10275,11 @@ self.onmessage = (event) => {
             return;
           }
           const tiles = Array.from(grid.querySelectorAll(".liquifyLibraryTile"));
-          const current = tiles.filter((el) => el.dataset.id === hoverRef.current);
-          for (const el of [...current, ...tiles]) {
-            const r = el.getBoundingClientRect();
+          const current = tiles.filter((el2) => el2.dataset.id === hoverRef.current);
+          for (const el2 of [...current, ...tiles]) {
+            const r = el2.getBoundingClientRect();
             if (!inside(r)) continue;
-            setHover({ id: el.dataset.id, top: r.top, right: r.right });
+            setHover({ id: el2.dataset.id, top: r.top, right: r.right });
             return;
           }
           setHover(null);
@@ -9947,7 +10288,7 @@ self.onmessage = (event) => {
       document.addEventListener("mousemove", onMove);
       return () => {
         document.removeEventListener("mousemove", onMove);
-        cancelAnimationFrame(frame2);
+        cancelAnimationFrame(frame3);
       };
     }, [props.open]);
     React.useEffect(() => {
@@ -10052,12 +10393,12 @@ self.onmessage = (event) => {
     const tree = /* @__PURE__ */ React.createElement(React.Fragment, null, modal, removeButton);
     return ReactDOM?.createPortal ? ReactDOM.createPortal(tree, document.body) : tree;
   }
-  function layoutRect(el) {
-    const r = el.getBoundingClientRect();
+  function layoutRect(el2) {
+    const r = el2.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
-    const w2 = el.offsetWidth;
-    const h2 = el.offsetHeight;
+    const w2 = el2.offsetWidth;
+    const h2 = el2.offsetHeight;
     return { left: cx - w2 / 2, right: cx + w2 / 2, top: cy - h2 / 2, bottom: cy + h2 / 2, width: w2, height: h2 };
   }
   function Select(props) {
@@ -10320,14 +10661,14 @@ self.onmessage = (event) => {
       s2.scaleY.target = TOGGLE_PRESSED_SCALE;
       startAnimating();
     };
-    const release = () => {
+    const release2 = () => {
       s2.releasePending = true;
       startAnimating();
     };
     const animateTo = (checked) => {
       press2();
       s2.value.target = checked ? 1 : 0;
-      release();
+      release2();
     };
     const useLayout = React.useLayoutEffect || React.useEffect;
     useLayout(() => {
@@ -10372,7 +10713,7 @@ self.onmessage = (event) => {
       const next = s2.dragged ? s2.value.target >= 0.5 : !current;
       s2.value.target = next ? 1 : 0;
       s2.pending = next;
-      release();
+      release2();
     };
     const onPointerUp = (e) => {
       endDrag();
@@ -10491,9 +10832,9 @@ self.onmessage = (event) => {
       }
     };
     const computePos = () => {
-      const el = wrapRef.current;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
+      const el2 = wrapRef.current;
+      if (!el2) return;
+      const r = el2.getBoundingClientRect();
       let left = r.left + r.width / 2;
       let top = r.bottom + 6;
       if (top + 40 > window.innerHeight - 4) top = r.top - 40 - 6;
@@ -10604,7 +10945,8 @@ self.onmessage = (event) => {
     "liquify-transparent-player",
     "liquify-compact-player",
     "liquify-lyrics-mode",
-    "liquify-glass-enabled"
+    "liquify-glass-enabled",
+    "liquify-full-glass"
   ];
   var CONFIG_KEYS = [
     ...PLAIN_KEYS,
@@ -10751,9 +11093,6 @@ self.onmessage = (event) => {
     const bodyRef = React.useRef(null);
     const sectionNavRef = React.useRef(null);
     const [sectionNavScroll, setSectionNavScroll] = React.useState({ left: false, right: false });
-    const [sectionNavControls, setSectionNavControls] = React.useState(null);
-    const [sectionNavControlsReady, setSectionNavControlsReady] = React.useState(false);
-    const useLayout = React.useLayoutEffect || React.useEffect;
     const jumpToSection = (id) => {
       const target = document.getElementById("liquify-sec-" + id);
       const body = target?.closest(".liquifySettingsBody");
@@ -10767,67 +11106,26 @@ self.onmessage = (event) => {
       const maxScroll = Math.max(0, nav.scrollWidth - nav.clientWidth);
       const left = nav.scrollLeft > 1;
       const right = nav.scrollLeft < maxScroll - 1;
-      const rect = nav.getBoundingClientRect();
-      const nextControls = {
-        top: Math.round(rect.top + 10),
-        left: Math.round(rect.left + 12),
-        right: Math.round(window.innerWidth - rect.right + 12)
-      };
       setSectionNavScroll((current) => current.left === left && current.right === right ? current : { left, right });
-      setSectionNavControls((current) => current && current.top === nextControls.top && current.left === nextControls.left && current.right === nextControls.right ? current : nextControls);
     };
     const scrollSectionNav = (direction) => {
       const nav = sectionNavRef.current;
       if (!nav) return;
       nav.scrollBy({ left: direction * Math.max(120, nav.clientWidth * 0.72), behavior: "smooth" });
     };
-    useLayout(() => {
+    React.useEffect(() => {
       const nav = sectionNavRef.current;
       if (!nav) return;
-      let raf = 0;
-      let readyTimer = 0;
-      const startedAt = performance.now();
-      const overlay = nav.closest?.("#liquify-settings-react-overlay");
-      const panel = nav.closest?.(".liquifySettingsPanel");
-      const isClosing = () => !!overlay?.classList.contains("overlay-closing");
-      const trackOpeningPosition = () => {
-        if (isClosing()) return;
-        updateSectionNavScroll();
-        if (performance.now() - startedAt < 650) {
-          raf = requestAnimationFrame(trackOpeningPosition);
-        }
-      };
-      const showControlsAfterIntro = () => {
-        if (isClosing()) return;
-        updateSectionNavScroll();
-        requestAnimationFrame(() => {
-          if (!isClosing()) {
-            updateSectionNavScroll();
-            setSectionNavControlsReady(true);
-          }
-        });
-      };
-      const onPanelTransitionEnd = (e) => {
-        if (e.target === panel && e.propertyName === "transform") showControlsAfterIntro();
-      };
-      setSectionNavControlsReady(false);
       updateSectionNavScroll();
-      raf = requestAnimationFrame(trackOpeningPosition);
-      panel?.addEventListener("transitionend", onPanelTransitionEnd);
-      readyTimer = window.setTimeout(showControlsAfterIntro, 430);
+      const observer4 = new ResizeObserver(updateSectionNavScroll);
+      observer4.observe(nav);
+      Array.from(nav.children).forEach((child) => observer4.observe(child));
       nav.addEventListener("scroll", updateSectionNavScroll, { passive: true });
-      window.addEventListener("resize", updateSectionNavScroll);
       return () => {
-        cancelAnimationFrame(raf);
-        window.clearTimeout(readyTimer);
-        panel?.removeEventListener("transitionend", onPanelTransitionEnd);
+        observer4.disconnect();
         nav.removeEventListener("scroll", updateSectionNavScroll);
-        window.removeEventListener("resize", updateSectionNavScroll);
       };
     }, []);
-    React.useEffect(() => {
-      updateSectionNavScroll();
-    });
     React.useEffect(() => {
       const body = bodyRef.current;
       if (!body) return;
@@ -10864,41 +11162,6 @@ self.onmessage = (event) => {
       transparent: "Window Controls",
       config: "Config"
     };
-    const sectionNavScrollControls = sectionNavControlsReady && sectionNavControls && ReactDOM?.createPortal ? /* @__PURE__ */ React.createElement(React.Fragment, null, sectionNavScroll.left && ReactDOM.createPortal(
-      /* @__PURE__ */ React.createElement(
-        "div",
-        {
-          role: "button",
-          tabIndex: 0,
-          className: "liquifySectionNavScrollBtn isLeft",
-          "aria-label": t.aria?.scrollSectionsLeft || "Scroll sections left",
-          style: { top: `${sectionNavControls.top}px`, left: `${sectionNavControls.left}px` },
-          onClick: () => scrollSectionNav(-1),
-          onKeyDown: (e) => {
-            if (e.key === "Enter" || e.key === " ") scrollSectionNav(-1);
-          }
-        },
-        /* @__PURE__ */ React.createElement("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "M15 5 8 12l7 7" }))
-      ),
-      document.body
-    ), sectionNavScroll.right && ReactDOM.createPortal(
-      /* @__PURE__ */ React.createElement(
-        "div",
-        {
-          role: "button",
-          tabIndex: 0,
-          className: "liquifySectionNavScrollBtn isRight",
-          "aria-label": t.aria?.scrollSectionsRight || "Scroll sections right",
-          style: { top: `${sectionNavControls.top}px`, right: `${sectionNavControls.right}px` },
-          onClick: () => scrollSectionNav(1),
-          onKeyDown: (e) => {
-            if (e.key === "Enter" || e.key === " ") scrollSectionNav(1);
-          }
-        },
-        /* @__PURE__ */ React.createElement("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: "M9 5l7 7-7 7" }))
-      ),
-      document.body
-    )) : null;
     const [accentMode, setAccentMode] = React.useState(readLS("liquify-accent-mode", "dynamic"));
     const [accentSource, setAccentSource] = React.useState(readLS("liquify-accent-source", "background"));
     const [accentColor, setAccentColor] = React.useState(readLS("liquify-custom-color", "#1DB954"));
@@ -11011,6 +11274,7 @@ self.onmessage = (event) => {
     const [popupBounceMode, setPopupBounceMode] = React.useState(readLS(POPUP_BOUNCE_KEY, "on"));
     const [homeLayout, setHomeLayout] = React.useState(readLS(HOME_LAYOUT_KEY, "on"));
     const [performanceMode, setPerformanceMode] = React.useState(!isGlassEnabled());
+    const [fullGlass, setFullGlass] = React.useState(isFullGlassEnabled());
     const [glassBlur, setGlassBlurState] = React.useState(readNum(GLASS_BLUR_KEY, GLASS_BLUR_DEFAULT));
     const [backdropBlur, setBackdropBlurState] = React.useState(readNum(BACKDROP_BLUR_KEY, BACKDROP_BLUR_DEFAULT));
     const [navRadius, setNavRadiusState] = React.useState(readNum(NAV_RADIUS_KEY, LAYOUT_RADIUS_DEFAULTS.nav));
@@ -11317,6 +11581,8 @@ self.onmessage = (event) => {
       applyHomeLayout("on");
       setPerformanceMode(false);
       setGlassEnabled(true);
+      setFullGlass(false);
+      setFullGlassEnabled(false);
       setGlassBlurState(GLASS_BLUR_DEFAULT);
       setGlassBlur(GLASS_BLUR_DEFAULT);
       setBackdropBlurState(BACKDROP_BLUR_DEFAULT);
@@ -11379,7 +11645,7 @@ self.onmessage = (event) => {
         onChange: (e) => setSearchQuery(e.target.value),
         spellCheck: false
       }
-    ), /* @__PURE__ */ React.createElement("div", { className: "liquifySectionNavWrap" }, /* @__PURE__ */ React.createElement("div", { className: "liquifySectionNav", ref: sectionNavRef }, [
+    ), /* @__PURE__ */ React.createElement("div", { className: `liquifySectionNavWrap${sectionNavScroll.left ? " hasStart" : ""}${sectionNavScroll.right ? " hasEnd" : ""}` }, /* @__PURE__ */ React.createElement("div", { className: "liquifySectionNav", ref: sectionNavRef }, [
       { id: "language", title: titles.language || "Language" },
       { id: "accent", title: titles.accent },
       { id: "background", title: titles.background },
@@ -11401,7 +11667,21 @@ self.onmessage = (event) => {
         onClick: () => jumpToSection(s2.id)
       },
       s2.title
-    ))))), sectionNavScrollControls, /* @__PURE__ */ React.createElement("div", { className: "liquifySettingsBody", ref: bodyRef }, /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-language", title: titles.language || "Language" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.language || "Language:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.language })), /* @__PURE__ */ React.createElement(
+    ))), ["left", "right"].map((side) => /* @__PURE__ */ React.createElement(
+      "div",
+      {
+        key: side,
+        role: "button",
+        tabIndex: sectionNavScroll[side] ? 0 : -1,
+        className: `liquifySectionNavScrollBtn ${side === "left" ? "isLeft" : "isRight"}${sectionNavScroll[side] ? "" : " isHidden"}`,
+        "aria-label": side === "left" ? t.aria?.scrollSectionsLeft || "Scroll sections left" : t.aria?.scrollSectionsRight || "Scroll sections right",
+        onClick: () => scrollSectionNav(side === "left" ? -1 : 1),
+        onKeyDown: (e) => {
+          if (e.key === "Enter" || e.key === " ") scrollSectionNav(side === "left" ? -1 : 1);
+        }
+      },
+      /* @__PURE__ */ React.createElement("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, /* @__PURE__ */ React.createElement("path", { d: side === "left" ? "M15 5 8 12l7 7" : "M9 5l7 7-7 7" }))
+    )))), /* @__PURE__ */ React.createElement("div", { className: "liquifySettingsBody", ref: bodyRef }, /* @__PURE__ */ React.createElement(Section, { id: "liquify-sec-language", title: titles.language || "Language" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.language || "Language:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.language })), /* @__PURE__ */ React.createElement(
       Select,
       {
         value: languageMode === "auto" ? "auto" : "custom",
@@ -11603,7 +11883,10 @@ self.onmessage = (event) => {
     )), performanceMode ? /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.backdropBlur || "Backdrop Blur (px):"), /* @__PURE__ */ React.createElement(Stepper, { value: backdropBlur, min: 0, max: 80, onChange: (v2) => {
       setBackdropBlurState(v2);
       setBackdropBlur(v2);
-    } })) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.glassBlur || "Glass Blur (px):", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.glassBlur })), /* @__PURE__ */ React.createElement(Stepper, { value: glassBlur, min: 0, max: 30, onChange: (v2) => {
+    } })) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.fullGlass || "Full Glass Effect:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.fullGlass })), /* @__PURE__ */ React.createElement(Toggle, { checked: fullGlass, onChange: (checked) => {
+      setFullGlass(checked);
+      setFullGlassEnabled(checked);
+    } })), /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.glassBlur || "Glass Blur (px):", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.glassBlur })), /* @__PURE__ */ React.createElement(Stepper, { value: glassBlur, min: 0, max: 30, onChange: (v2) => {
       setGlassBlurState(v2);
       setGlassBlur(v2);
     } })))), /* @__PURE__ */ React.createElement(SubSection, { title: sub.animations || "Animations" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyRow" }, /* @__PURE__ */ React.createElement("div", { className: "liquifyLabel" }, t.ui?.popupBounce || "Popup Bounce:", /* @__PURE__ */ React.createElement(HelpTip, { text: tips.popupBounce })), /* @__PURE__ */ React.createElement(
@@ -12064,11 +12347,11 @@ self.onmessage = (event) => {
   var OVERLAY_ID = "liquify-settings-react-overlay";
   var FLOATING_SETTINGS_SELECTOR = "body > .liquifyTooltipPopup, body > .liquifySectionNavScrollBtn";
   function removeFloatingSettingsElements() {
-    document.querySelectorAll(FLOATING_SETTINGS_SELECTOR).forEach((el) => el.remove());
+    document.querySelectorAll(FLOATING_SETTINGS_SELECTOR).forEach((el2) => el2.remove());
   }
   function hideFloatingSettingsElements() {
-    document.querySelectorAll(FLOATING_SETTINGS_SELECTOR).forEach((el) => {
-      el.style.display = "none";
+    document.querySelectorAll(FLOATING_SETTINGS_SELECTOR).forEach((el2) => {
+      el2.style.display = "none";
     });
   }
   function createOverlay(onBackgroundClick) {
@@ -12189,6 +12472,7 @@ self.onmessage = (event) => {
     applySavedLayoutSettings();
     installPlayerControlIcons();
     setGlassEnabled(localStorage.getItem("liquify-glass-enabled") !== "off");
+    syncGlassLens();
     try {
       artistCtrl?.setMode?.(localStorage.getItem("liquify-artist-bg-mode") || "theme");
     } catch {
@@ -12257,7 +12541,7 @@ self.onmessage = (event) => {
   var MIN_WIDTH = 120;
   var observer3 = null;
   var pending = 0;
-  function frame(img) {
+  function frame2(img) {
     if (img.parentElement?.classList.contains(FRAME)) return;
     const apply2 = () => {
       if (img.parentElement?.classList.contains(FRAME) || img.naturalWidth < MIN_WIDTH) return;
@@ -12270,7 +12554,7 @@ self.onmessage = (event) => {
     else img.addEventListener("load", apply2, { once: true });
   }
   function scan(readme) {
-    readme.querySelectorAll("img").forEach(frame);
+    readme.querySelectorAll("img").forEach(frame2);
   }
   function watch() {
     observer3?.disconnect();
@@ -12299,7 +12583,7 @@ self.onmessage = (event) => {
   var isWindows = /Windows/.test(navigator.userAgent);
   var CONTROL = "sp://messages/v1/container/control";
   var STATES = { 1: "normal", 2: "maximized", 3: "minimized", 4: "hidden" };
-  var CODES = { normal: 1, maximized: 2, minimized: 3 };
+  var CODES = { normal: 1, maximized: 2, minimized: 3, hidden: 4 };
   var SEEK_STEP = 5e3;
   var controlSubs = /* @__PURE__ */ new Map();
   var GLYPHS = {
@@ -12310,7 +12594,7 @@ self.onmessage = (event) => {
   };
   var CHECK_ICON = "M15.53 2.47a.75.75 0 0 1 0 1.06L4.907 14.153.47 9.716a.75.75 0 0 1 1.06-1.06l3.377 3.376L14.47 2.47a.75.75 0 0 1 1.06 0z";
   var MORE_ICON = "M3 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zm6.5 0a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0zM16 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z";
-  var CSS2 = `
+  var CSS3 = `
 .theme-window-controls {
   position: fixed;
   top: 0;
@@ -12484,7 +12768,7 @@ self.onmessage = (event) => {
     const table = LABELS[String(host.Locale.language || "en").split("-")[0]] || LABELS.en;
     return table[key] || LABELS.en[key] || key;
   }
-  function assign(target, key, value) {
+  function assign2(target, key, value) {
     try {
       const d2 = Object.getOwnPropertyDescriptor(target, key);
       if (d2 && !d2.writable && !d2.set) return;
@@ -12509,7 +12793,7 @@ self.onmessage = (event) => {
         return id;
       };
       wrapped.__themeControl = true;
-      assign(w2, "sendCosmosRequest", wrapped);
+      assign2(w2, "sendCosmosRequest", wrapped);
     }
     const cancel = w2.cancelCosmosRequest;
     if (typeof cancel === "function" && !cancel.__themeControl) {
@@ -12518,7 +12802,7 @@ self.onmessage = (event) => {
         return cancel.apply(this, arguments);
       };
       wrapped.__themeControl = true;
-      assign(w2, "cancelCosmosRequest", wrapped);
+      assign2(w2, "cancelCosmosRequest", wrapped);
     }
   }
   if (isWindows) wrapCosmos();
@@ -12540,11 +12824,11 @@ self.onmessage = (event) => {
   function findStore() {
     if (reduxStore) return reduxStore;
     const root = document.getElementById("main");
-    let start3 = null;
+    let start4 = null;
     if (root) {
-      for (const key in root) if (key.startsWith("__reactContainer$")) start3 = root[key];
+      for (const key in root) if (key.startsWith("__reactContainer$")) start4 = root[key];
     }
-    const stack = [start3];
+    const stack = [start4];
     for (let count = 0; stack.length && count < 2e5; count++) {
       const fiber = stack.pop();
       if (!fiber) continue;
@@ -12556,7 +12840,7 @@ self.onmessage = (event) => {
     }
     return null;
   }
-  var isEditable = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA)$/.test(el.tagName));
+  var isEditable = (el2) => !!el2 && (el2.isContentEditable || /^(INPUT|TEXTAREA)$/.test(el2.tagName));
   var shortcut = (combo) => () => host.Mousetrap?.trigger(combo);
   var dispatch = (type) => () => findStore()?.dispatch({ type });
   function edit(command, combo) {
@@ -12623,7 +12907,14 @@ self.onmessage = (event) => {
   var Window = {
     minimize: () => setState(CODES.minimized),
     toggleMaximize: () => setState(state === "maximized" ? CODES.normal : CODES.maximized),
-    close: () => windowClient()?.closeWindow({})
+    close: async () => {
+      let minimize = false;
+      try {
+        minimize = !!await host.Platform?.SettingsAPI?.startupBehaviour?.closeToTray?.getValue?.();
+      } catch {
+      }
+      return minimize ? setState(CODES.hidden) : windowClient()?.closeWindow({});
+    }
   };
   function button(kind, text, onClick) {
     const b2 = document.createElement("button");
@@ -12639,7 +12930,7 @@ self.onmessage = (event) => {
     if (!element) {
       const style = document.createElement("style");
       style.id = "theme-window-controls-style";
-      style.textContent = CSS2;
+      style.textContent = CSS3;
       document.head.insertBefore(style, document.head.firstChild);
       element = document.createElement("div");
       element.className = "theme-window-controls";
@@ -12822,10 +13113,10 @@ self.onmessage = (event) => {
     return element2;
   }
   function mount2(target, anchor) {
-    const ReactDOM2 = host.ReactDOM;
+    const ReactDOM3 = host.ReactDOM;
     const node = withSpotifyContexts(anchor, host.React.createElement(AppMenu));
-    if (typeof ReactDOM2.createRoot === "function") ReactDOM2.createRoot(target).render(node);
-    else ReactDOM2.render(node, target);
+    if (typeof ReactDOM3.createRoot === "function") ReactDOM3.createRoot(target).render(node);
+    else ReactDOM3.render(node, target);
   }
   function placeMenu() {
     if (!menuHost) return;
@@ -12873,13 +13164,13 @@ self.onmessage = (event) => {
     const proto = nativeApi && Object.getPrototypeOf(nativeApi);
     if (typeof proto?.setWindowButtonsVisibility === "function") {
       nativeSet = proto.setWindowButtonsVisibility;
-      proto.setWindowButtonsVisibility = function(show) {
-        spotifyShows = !!show;
+      proto.setWindowButtonsVisibility = function(show2) {
+        spotifyShows = !!show2;
         if (custom) {
           render2();
           return Promise.resolve();
         }
-        return nativeSet.call(this, show);
+        return nativeSet.call(this, show2);
       };
     }
     uiClient = nativeApi?._updateUiClient;
@@ -12913,6 +13204,218 @@ self.onmessage = (event) => {
     enable();
   }
 
+  // src/versionNotice.ts
+  var MIN_SPOTIFY = "1.3.14";
+  var DISMISS_KEY = "liquify-version-notice-dismissed";
+  var STYLE_ID20 = "liquify-version-notice-style";
+  var SHOW_DELAY_MS = 2500;
+  var COPY = {
+    en: {
+      title: "Your Spotify version is too old",
+      body: "Liquify needs Spotify {min} or newer, but you are on {current}. Some parts of the theme may look broken until you update.",
+      how: 'Spotify updates itself on its next start, unless you blocked updates. In that case unblock them and update. Run "spicetify backup apply" afterwards so Spicetify is applied again.',
+      later: "Remind me later",
+      dismiss: "Don't show again"
+    },
+    de: {
+      title: "Deine Spotify-Version ist zu alt",
+      body: "Liquify braucht Spotify {min} oder neuer, du hast {current}. Bis du updatest, k\xF6nnen Teile des Themes kaputt aussehen.",
+      how: 'Spotify updatet sich beim n\xE4chsten Start selbst, au\xDFer du hast Updates blockiert. Dann heb die Sperre auf und update. F\xFChre danach "spicetify backup apply" aus, damit Spicetify wieder drauf ist.',
+      later: "Sp\xE4ter erinnern",
+      dismiss: "Nicht mehr anzeigen"
+    },
+    ru: {
+      title: "\u0412\u0430\u0448\u0430 \u0432\u0435\u0440\u0441\u0438\u044F Spotify \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0441\u0442\u0430\u0440\u0430\u044F",
+      body: "\u0414\u043B\u044F Liquify \u043D\u0443\u0436\u0435\u043D Spotify {min} \u0438\u043B\u0438 \u043D\u043E\u0432\u0435\u0435, \u0430 \u0443 \u0432\u0430\u0441 {current}. \u041F\u043E\u043A\u0430 \u0432\u044B \u043D\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435\u0441\u044C, \u043D\u0435\u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u0447\u0430\u0441\u0442\u0438 \u0442\u0435\u043C\u044B \u043C\u043E\u0433\u0443\u0442 \u0432\u044B\u0433\u043B\u044F\u0434\u0435\u0442\u044C \u0441\u043B\u043E\u043C\u0430\u043D\u043D\u044B\u043C\u0438.",
+      how: 'Spotify \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0441\u044F \u0441\u0430\u043C \u043F\u0440\u0438 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u043C \u0437\u0430\u043F\u0443\u0441\u043A\u0435, \u0435\u0441\u043B\u0438 \u0432\u044B \u043D\u0435 \u0437\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043B\u0438 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F. \u0415\u0441\u043B\u0438 \u0437\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043B\u0438, \u0440\u0430\u0437\u0431\u043B\u043E\u043A\u0438\u0440\u0443\u0439\u0442\u0435 \u0438\u0445 \u0438 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435\u0441\u044C. \u041F\u043E\u0441\u043B\u0435 \u044D\u0442\u043E\u0433\u043E \u0432\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u0435 "spicetify backup apply", \u0447\u0442\u043E\u0431\u044B \u0441\u043D\u043E\u0432\u0430 \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C Spicetify.',
+      later: "\u041D\u0430\u043F\u043E\u043C\u043D\u0438\u0442\u044C \u043F\u043E\u0437\u0436\u0435",
+      dismiss: "\u0411\u043E\u043B\u044C\u0448\u0435 \u043D\u0435 \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0442\u044C"
+    },
+    es: {
+      title: "Tu versi\xF3n de Spotify es demasiado antigua",
+      body: "Liquify necesita Spotify {min} o posterior, pero tienes {current}. Algunas partes del tema pueden verse rotas hasta que actualices.",
+      how: 'Spotify se actualiza solo en el pr\xF3ximo inicio, salvo que hayas bloqueado las actualizaciones. En ese caso, desbloqu\xE9alas y actualiza. Despu\xE9s ejecuta "spicetify backup apply" para volver a aplicar Spicetify.',
+      later: "Record\xE1rmelo m\xE1s tarde",
+      dismiss: "No volver a mostrar"
+    },
+    pt: {
+      title: "Sua vers\xE3o do Spotify \xE9 muito antiga",
+      body: "O Liquify precisa do Spotify {min} ou mais recente, mas voc\xEA est\xE1 no {current}. Algumas partes do tema podem parecer quebradas at\xE9 voc\xEA atualizar.",
+      how: 'O Spotify se atualiza sozinho na pr\xF3xima vez que abrir, a menos que voc\xEA tenha bloqueado as atualiza\xE7\xF5es. Nesse caso, desbloqueie e atualize. Depois rode "spicetify backup apply" para aplicar o Spicetify de novo.',
+      later: "Lembrar depois",
+      dismiss: "N\xE3o mostrar novamente"
+    },
+    tr: {
+      title: "Spotify s\xFCr\xFCm\xFCn \xE7ok eski",
+      body: "Liquify i\xE7in Spotify {min} veya daha yenisi gerekiyor, sende {current} var. G\xFCncelleyene kadar teman\u0131n baz\u0131 k\u0131s\u0131mlar\u0131 bozuk g\xF6r\xFCnebilir.",
+      how: `G\xFCncellemeleri engellemediysen Spotify bir sonraki a\xE7\u0131l\u0131\u015Fta kendini g\xFCnceller. Engellediysen engeli kald\u0131r\u0131p g\xFCncelle. Ard\u0131ndan Spicetify'\u0131 tekrar uygulamak i\xE7in "spicetify backup apply" komutunu \xE7al\u0131\u015Ft\u0131r.`,
+      later: "Sonra hat\u0131rlat",
+      dismiss: "Bir daha g\xF6sterme"
+    },
+    hi: {
+      title: "\u0906\u092A\u0915\u093E Spotify \u0935\u0930\u094D\u091C\u093C\u0928 \u092C\u0939\u0941\u0924 \u092A\u0941\u0930\u093E\u0928\u093E \u0939\u0948",
+      body: "Liquify \u0915\u0947 \u0932\u093F\u090F Spotify {min} \u092F\u093E \u0928\u092F\u093E \u091A\u093E\u0939\u093F\u090F, \u0932\u0947\u0915\u093F\u0928 \u0906\u092A\u0915\u0947 \u092A\u093E\u0938 {current} \u0939\u0948\u0964 \u0905\u092A\u0921\u0947\u091F \u0915\u0930\u0928\u0947 \u0924\u0915 \u0925\u0940\u092E \u0915\u0947 \u0915\u0941\u091B \u0939\u093F\u0938\u094D\u0938\u0947 \u091F\u0942\u091F\u0947 \u0939\u0941\u090F \u0926\u093F\u0916 \u0938\u0915\u0924\u0947 \u0939\u0948\u0902\u0964",
+      how: 'Spotify \u0905\u0917\u0932\u0940 \u092C\u093E\u0930 \u0936\u0941\u0930\u0942 \u0939\u094B\u0928\u0947 \u092A\u0930 \u0916\u0941\u0926 \u0905\u092A\u0921\u0947\u091F \u0939\u094B \u091C\u093E\u0924\u093E \u0939\u0948, \u091C\u092C \u0924\u0915 \u0906\u092A\u0928\u0947 \u0905\u092A\u0921\u0947\u091F \u092C\u094D\u0932\u0949\u0915 \u0928 \u0915\u093F\u090F \u0939\u094B\u0902\u0964 \u0910\u0938\u093E \u0939\u0948 \u0924\u094B \u0909\u0928\u094D\u0939\u0947\u0902 \u0905\u0928\u092C\u094D\u0932\u0949\u0915 \u0915\u0930\u0947\u0902 \u0914\u0930 \u0905\u092A\u0921\u0947\u091F \u0915\u0930\u0947\u0902\u0964 \u0909\u0938\u0915\u0947 \u092C\u093E\u0926 Spicetify \u0915\u094B \u092B\u093F\u0930 \u0938\u0947 \u0932\u093E\u0917\u0942 \u0915\u0930\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F "spicetify backup apply" \u091A\u0932\u093E\u090F\u0901\u0964',
+      later: "\u092C\u093E\u0926 \u092E\u0947\u0902 \u092F\u093E\u0926 \u0926\u093F\u0932\u093E\u090F\u0901",
+      dismiss: "\u092B\u093F\u0930 \u0938\u0947 \u0928 \u0926\u093F\u0916\u093E\u090F\u0901"
+    },
+    sv: {
+      title: "Din Spotify-version \xE4r f\xF6r gammal",
+      body: "Liquify kr\xE4ver Spotify {min} eller nyare, men du har {current}. Vissa delar av temat kan se trasiga ut tills du uppdaterar.",
+      how: 'Spotify uppdaterar sig sj\xE4lv vid n\xE4sta start, om du inte har blockerat uppdateringar. Avblockera dem i s\xE5 fall och uppdatera. K\xF6r sedan "spicetify backup apply" s\xE5 att Spicetify till\xE4mpas igen.',
+      later: "P\xE5minn mig senare",
+      dismiss: "Visa inte igen"
+    },
+    ja: {
+      title: "Spotify\u306E\u30D0\u30FC\u30B8\u30E7\u30F3\u304C\u53E4\u3059\u304E\u307E\u3059",
+      body: "Liquify\u306B\u306FSpotify {min}\u4EE5\u964D\u304C\u5FC5\u8981\u3067\u3059\u304C\u3001\u73FE\u5728\u306E\u30D0\u30FC\u30B8\u30E7\u30F3\u306F{current}\u3067\u3059\u3002\u30A2\u30C3\u30D7\u30C7\u30FC\u30C8\u3059\u308B\u307E\u3067\u3001\u30C6\u30FC\u30DE\u306E\u4E00\u90E8\u304C\u5D29\u308C\u3066\u8868\u793A\u3055\u308C\u308B\u3053\u3068\u304C\u3042\u308A\u307E\u3059\u3002",
+      how: "Spotify\u306F\u6B21\u56DE\u8D77\u52D5\u6642\u306B\u81EA\u52D5\u3067\u30A2\u30C3\u30D7\u30C7\u30FC\u30C8\u3055\u308C\u307E\u3059\u3002\u30A2\u30C3\u30D7\u30C7\u30FC\u30C8\u3092\u30D6\u30ED\u30C3\u30AF\u3057\u3066\u3044\u308B\u5834\u5408\u306F\u3001\u30D6\u30ED\u30C3\u30AF\u3092\u89E3\u9664\u3057\u3066\u304B\u3089\u30A2\u30C3\u30D7\u30C7\u30FC\u30C8\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u305D\u306E\u5F8C\u300Cspicetify backup apply\u300D\u3092\u5B9F\u884C\u3057\u3066Spicetify\u3092\u518D\u9069\u7528\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+      later: "\u5F8C\u3067\u901A\u77E5",
+      dismiss: "\u4ECA\u5F8C\u8868\u793A\u3057\u306A\u3044"
+    },
+    zh: {
+      title: "\u4F60\u7684 Spotify \u7248\u672C\u592A\u65E7\u4E86",
+      body: "Liquify \u9700\u8981 Spotify {min} \u6216\u66F4\u9AD8\u7248\u672C\uFF0C\u4F46\u4F60\u5F53\u524D\u662F {current}\u3002\u5728\u66F4\u65B0\u4E4B\u524D\uFF0C\u4E3B\u9898\u7684\u67D0\u4E9B\u90E8\u5206\u53EF\u80FD\u663E\u793A\u5F02\u5E38\u3002",
+      how: 'Spotify \u4F1A\u5728\u4E0B\u6B21\u542F\u52A8\u65F6\u81EA\u52A8\u66F4\u65B0\uFF0C\u9664\u975E\u4F60\u5C4F\u853D\u4E86\u66F4\u65B0\u3002\u5982\u679C\u662F\u8FD9\u6837\uFF0C\u8BF7\u5148\u89E3\u9664\u5C4F\u853D\u518D\u66F4\u65B0\u3002\u4E4B\u540E\u8FD0\u884C "spicetify backup apply" \u91CD\u65B0\u5E94\u7528 Spicetify\u3002',
+      later: "\u7A0D\u540E\u63D0\u9192",
+      dismiss: "\u4E0D\u518D\u663E\u793A"
+    },
+    ko: {
+      title: "Spotify \uBC84\uC804\uC774 \uB108\uBB34 \uC624\uB798\uB418\uC5C8\uC2B5\uB2C8\uB2E4",
+      body: "Liquify\uC5D0\uB294 Spotify {min} \uC774\uC0C1\uC774 \uD544\uC694\uD558\uC9C0\uB9CC \uD604\uC7AC \uBC84\uC804\uC740 {current}\uC785\uB2C8\uB2E4. \uC5C5\uB370\uC774\uD2B8\uD558\uAE30 \uC804\uAE4C\uC9C0 \uD14C\uB9C8 \uC77C\uBD80\uAC00 \uAE68\uC838 \uBCF4\uC77C \uC218 \uC788\uC2B5\uB2C8\uB2E4.",
+      how: '\uC5C5\uB370\uC774\uD2B8\uB97C \uCC28\uB2E8\uD558\uC9C0 \uC54A\uC558\uB2E4\uBA74 Spotify\uB294 \uB2E4\uC74C \uC2E4\uD589 \uC2DC \uC790\uB3D9\uC73C\uB85C \uC5C5\uB370\uC774\uD2B8\uB429\uB2C8\uB2E4. \uCC28\uB2E8\uD588\uB2E4\uBA74 \uCC28\uB2E8\uC744 \uD574\uC81C\uD55C \uB4A4 \uC5C5\uB370\uC774\uD2B8\uD558\uC138\uC694. \uADF8\uB7F0 \uB2E4\uC74C "spicetify backup apply"\uB97C \uC2E4\uD589\uD574 Spicetify\uB97C \uB2E4\uC2DC \uC801\uC6A9\uD558\uC138\uC694.',
+      later: "\uB098\uC911\uC5D0 \uC54C\uB9BC",
+      dismiss: "\uB2E4\uC2DC \uD45C\uC2DC \uC548 \uD568"
+    }
+  };
+  var CSS4 = `.liquifyVersionNotice {
+  position: fixed;
+  right: 24px;
+  bottom: 120px;
+  z-index: 2147483000;
+  width: min(340px, calc(100vw - 48px));
+  box-sizing: border-box;
+  padding: 18px;
+  border-radius: 20px;
+  color: #fff;
+  text-align: center;
+  background: transparent;
+  box-shadow: var(--liquify-shadow);
+  animation: liquifyVersionIn 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.liquifyVersionNotice.is-closing {
+  opacity: 0;
+  transform: translateY(12px) scale(0.96);
+}
+.liquifyVersionNotice p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.75);
+}
+.liquifyVersionTitle {
+  margin-bottom: 8px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.liquifyVersionActions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+.liquifyVersionButton {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  background: transparent;
+  box-shadow: var(--liquify-shadow);
+  transition: transform 0.28s cubic-bezier(0.3, 2.25, 0.32, 1), background-color 0.2s ease;
+}
+.liquifyVersionButton.is-primary {
+  background-color: var(--liquify-accent, var(--spice-button, #1ed760));
+  color: var(--liquify-on-accent, #000);
+}
+.liquifyVersionButton:hover {
+  transform: scale(1.05);
+}
+.liquifyVersionButton:active {
+  transform: scale(0.95);
+}
+@keyframes liquifyVersionIn {
+  from { opacity: 0; transform: translateY(24px) scale(0.92); }
+}`;
+  function spotifyVersion() {
+    return String(host.Platform?.version || "").match(/^\d+(?:\.\d+)*/)?.[0] ?? "";
+  }
+  function isOlder(version, min) {
+    const a = version.split(".").map(Number);
+    const b2 = min.split(".").map(Number);
+    for (let i2 = 0; i2 < Math.max(a.length, b2.length); i2++) {
+      const x = a[i2] ?? 0;
+      const y2 = b2[i2] ?? 0;
+      if (x !== y2) return x < y2;
+    }
+    return false;
+  }
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function show(version) {
+    if (document.querySelector(".liquifyVersionNotice")) return;
+    if (!document.getElementById(STYLE_ID20)) {
+      const style = document.createElement("style");
+      style.id = STYLE_ID20;
+      style.textContent = CSS4;
+      document.head.appendChild(style);
+    }
+    const t = COPY[getEffectiveLanguage()] ?? COPY.en;
+    const card = el("div", "liquifyVersionNotice");
+    card.setAttribute("role", "alert");
+    card.appendChild(el("div", "liquifyVersionTitle", t.title));
+    card.appendChild(el("p", "", t.body.replace("{min}", MIN_SPOTIFY).replace("{current}", version)));
+    card.appendChild(el("p", "", t.how));
+    const close = () => {
+      card.classList.add("is-closing");
+      window.setTimeout(() => card.remove(), 250);
+    };
+    const actions = el("div", "liquifyVersionActions");
+    const later = el("button", "liquifyVersionButton", t.later);
+    later.type = "button";
+    later.addEventListener("click", close);
+    const dismiss = el("button", "liquifyVersionButton is-primary", t.dismiss);
+    dismiss.type = "button";
+    dismiss.addEventListener("click", () => {
+      try {
+        localStorage.setItem(DISMISS_KEY, version);
+      } catch {
+      }
+      close();
+    });
+    actions.append(later, dismiss);
+    card.appendChild(actions);
+    document.body.appendChild(card);
+  }
+  function startVersionNotice() {
+    const version = spotifyVersion();
+    if (!version || !isOlder(version, MIN_SPOTIFY)) return;
+    try {
+      if (localStorage.getItem(DISMISS_KEY) === version) return;
+    } catch {
+    }
+    window.setTimeout(() => show(version), SHOW_DELAY_MS);
+  }
+
   // src/theme.ts
   var GLASS_TARGETS = [
     { selector: ".Root__now-playing-bar", blur: "var(--liquify-playbar-blur, var(--liquify-glass-blur, 2px))" },
@@ -12921,7 +13424,17 @@ self.onmessage = (event) => {
     { selector: ".main-globalNav-searchInputContainer .main-topBar-searchBar" },
     { selector: ".custom-navlink" },
     { selector: ".spicetify-popup-container", blur: 5, brightness: 0.8 },
-    { selector: ".marketplace-header" },
+    { selector: ".marketplace-header", before: true },
+    { selector: ".marketplace-header .Dropdown-menu", blur: 5, brightness: 0.8 },
+    { selector: ".W3LsSXwED0KxdwWffF_J" },
+    { selector: ".vjotWZZxH86K6UH3VGdT" },
+    { selector: ".Byp1BxVFY59xFQo0QW5X" },
+    { selector: ".P6BGAboTj2KNCyEL9vJi" },
+    { selector: ".XGKhLQC82StsMg8qMEh4" },
+    { selector: ".Q0ln6_cJcq3NJsSe2Gtr" },
+    { selector: ".ibtxxw2zF1QM1am1eZiw" },
+    { selector: ".HTibJfGCrxEyCsN8nEh5" },
+    { selector: ".AghbWDtmF94XAEQKPhJL :is(.e-10860-button-primary__inner, .e-101040-button-primary__inner, .e-101111-button-primary__inner)" },
     { selector: ".main-userWidget-box" },
     { selector: ".Root__globalNav .main-actionButtons-button" },
     { selector: "html:not(.liquify-windows-controls) .theme-window-controls" },
@@ -12936,11 +13449,11 @@ self.onmessage = (event) => {
     { selector: ".main-actionBar-ActionBar" },
     { selector: ".main-trackList-trackListRow.cBaCr8a86htxgcL815Aw" },
     { selector: ".search-searchCategory-carouselButton" },
-    { selector: "button:is(.e-10860-legacy-button, .e-101040-legacy-button):is(.e-10860-legacy-button-tertiary, .e-101040-legacy-button-tertiary):is(.e-10860-overflow-wrap-anywhere, .e-101040-overflow-wrap-anywhere).encore-text-body-small-bold:is(.e-10860-legacy-button--small, .e-101040-legacy-button--small):is(.e-10860-button-tertiary--small, .e-101040-button-tertiary--small):is(.e-10860-button--trailing, .e-101040-button--trailing):is(.e-10860-button-tertiary--condensed, .e-101040-button-tertiary--condensed):is(.e-10860-button-tertiary--text-subdued, .e-101040-button-tertiary--text-subdued).encore-internal-color-text-subdued" },
+    { selector: "button:is(.e-10860-legacy-button, .e-101040-legacy-button, .e-101111-legacy-button):is(.e-10860-legacy-button-tertiary, .e-101040-legacy-button-tertiary, .e-101111-legacy-button-tertiary):is(.e-10860-overflow-wrap-anywhere, .e-101040-overflow-wrap-anywhere, .e-101111-overflow-wrap-anywhere).encore-text-body-small-bold:is(.e-10860-legacy-button--small, .e-101040-legacy-button--small, .e-101111-legacy-button--small):is(.e-10860-button-tertiary--small, .e-101040-button-tertiary--small, .e-101111-button-tertiary--small):is(.e-10860-button--trailing, .e-101040-button--trailing, .e-101111-button--trailing):is(.e-10860-button-tertiary--condensed, .e-101040-button-tertiary--condensed, .e-101111-button-tertiary--condensed):is(.e-10860-button-tertiary--text-subdued, .e-101040-button-tertiary--text-subdued, .e-101111-button-tertiary--text-subdued).encore-internal-color-text-subdued" },
     { selector: ".x-filterBox-expandButton" },
     { selector: ".webE_oBiKCems7iUXKoY" },
     { selector: ".a7WUeqPLkgxululXtIps" },
-    { selector: ":is(.e-10860-legacy-box--tinted, .e-101040-legacy-box--tinted)" },
+    { selector: ":is(.e-10860-legacy-box--tinted, .e-101040-legacy-box--tinted, .e-101111-legacy-box--tinted)" },
     { selector: ".main-topBar-background" },
     { selector: ".main-trackList-trackListHeader" },
     { selector: "._dSZi9FspmLr7uYOFgbw" },
@@ -12973,7 +13486,7 @@ self.onmessage = (event) => {
     { selector: ".yhXdEOJON0Yn6rcHRSAF" },
     { selector: ".b6DihOCSnT4Ac0oUxL43" },
     { selector: "._ZnH9lmh923t4tl8cMA3" },
-    { selector: ":is(.e-10860-legacy-box, .e-101040-legacy-box):is(.e-10860-legacy-box--naked, .e-101040-legacy-box--naked):is(.e-10860-legacy-box--interactive, .e-101040-legacy-box--interactive):is(.e-10860-legacy-box--padding-block-start-custom, .e-101040-legacy-box--padding-block-start-custom):is(.e-10860-legacy-box--padding-block-end-custom, .e-101040-legacy-box--padding-block-end-custom):is(.e-10860-legacy-box--hover-custom, .e-101040-legacy-box--hover-custom):is(.e-10860-legacy-box--min-size, .e-101040-legacy-box--min-size):is(.e-10860-legacy-list-row, .e-101040-legacy-list-row):is(.e-10860-legacy-list-row--wide, .e-101040-legacy-list-row--wide):is(.e-10860-legacy-list-row--has-leading, .e-101040-legacy-list-row--has-leading):is(.e-10860-legacy-list-row--has-body-footer, .e-101040-legacy-list-row--has-body-footer):is(.e-10860-legacy-list-row--custom-gap, .e-101040-legacy-list-row--custom-gap)" },
+    { selector: ":is(.e-10860-legacy-box, .e-101040-legacy-box, .e-101111-legacy-box):is(.e-10860-legacy-box--naked, .e-101040-legacy-box--naked, .e-101111-legacy-box--naked):is(.e-10860-legacy-box--interactive, .e-101040-legacy-box--interactive, .e-101111-legacy-box--interactive):is(.e-10860-legacy-box--padding-block-start-custom, .e-101040-legacy-box--padding-block-start-custom, .e-101111-legacy-box--padding-block-start-custom):is(.e-10860-legacy-box--padding-block-end-custom, .e-101040-legacy-box--padding-block-end-custom, .e-101111-legacy-box--padding-block-end-custom):is(.e-10860-legacy-box--hover-custom, .e-101040-legacy-box--hover-custom, .e-101111-legacy-box--hover-custom):is(.e-10860-legacy-box--min-size, .e-101040-legacy-box--min-size, .e-101111-legacy-box--min-size):is(.e-10860-legacy-list-row, .e-101040-legacy-list-row, .e-101111-legacy-list-row):is(.e-10860-legacy-list-row--wide, .e-101040-legacy-list-row--wide, .e-101111-legacy-list-row--wide):is(.e-10860-legacy-list-row--has-leading, .e-101040-legacy-list-row--has-leading, .e-101111-legacy-list-row--has-leading):is(.e-10860-legacy-list-row--has-body-footer, .e-101040-legacy-list-row--has-body-footer, .e-101111-legacy-list-row--has-body-footer):is(.e-10860-legacy-list-row--custom-gap, .e-101040-legacy-list-row--custom-gap, .e-101111-legacy-list-row--custom-gap)" },
     { selector: ".MEYLEPWYu5Yn7M2gSgux" },
     { selector: ".VYIT75i3BXtKa8g_vicQ" },
     { selector: ".Oqk00Bep1PZJJRqwUq49" },
@@ -12984,18 +13497,20 @@ self.onmessage = (event) => {
     { selector: ".zgG9WSeiO4h0v5UlYPDD" },
     { selector: ".artist-artistDiscography-topBar" },
     { selector: ".liquifySettingsPanel", blur: 5, brightness: 0.8 },
+    { selector: ".liquifyVersionNotice", blur: 5, brightness: 0.8 },
     { selector: ".liquifySelectMenu", brightness: 0.8 },
-    { selector: ".liquifySectionNavScrollBtn" },
+    { selector: ".liquifySectionNavScrollBtn", blur: 12 },
     { selector: "#liquify-next-song-card", blur: "var(--liquify-nsc-blur, 5px)" },
     { selector: ".yp9K_GG6MgsoxKPtPMPE", blur: 5, brightness: 0.8, before: true },
-    { selector: ".w3ZKsZqmWIEYbad3RN9N", blur: 5, brightness: 0.8, before: true },
+    { selector: ".w3ZKsZqmWIEYbad3RN9N:not(.e-101111-menu)", blur: 5, brightness: 0.8, before: true },
     { selector: ".xBwudyWl0JKIQLuT1MCd", blur: 5, brightness: 0.8, before: true },
+    { selector: "div:has(> .e-101111-menu)", blur: 5, brightness: 0.8 },
     { selector: ".ixNu7Kll1pUsSiCYy539" },
     { selector: ".main-gridContainer-homepageContent > section" },
     { selector: ".main-shelf-shelf" },
     { selector: ".main-nowPlayingView-musicVideo" },
-    { selector: ":is(.e-10860-legacy-box--elevated, .e-101040-legacy-box--elevated)" },
-    { selector: ":is(.e-10860-legacy-overlay, .e-101040-legacy-overlay)" },
+    { selector: ":is(.e-10860-legacy-box--elevated, .e-101040-legacy-box--elevated, .e-101111-legacy-box--elevated)" },
+    { selector: ":is(.e-10860-legacy-overlay, .e-101040-legacy-overlay, .e-101111-legacy-overlay)" },
     { selector: ".R5e9_rCQqwmRORBEBLgO" }
   ];
   function boot() {
@@ -13005,13 +13520,14 @@ self.onmessage = (event) => {
     startPopupBounce();
     startMarketplaceMedia();
     startWindowControls();
+    startVersionNotice();
     void startLiquifySettings();
   }
-  function start2() {
+  function start3() {
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
     else boot();
   }
 
   // src/spicetify-entry.js
-  whenHostReady().then(() => start2());
+  whenHostReady().then(() => start3());
 })();

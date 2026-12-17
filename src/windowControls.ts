@@ -5,7 +5,7 @@ type ControlSub = { type?: string; onSuccess: (response: string) => void };
 const isWindows = /Windows/.test(navigator.userAgent);
 const CONTROL = 'sp://messages/v1/container/control';
 const STATES: Record<number, string> = { 1: 'normal', 2: 'maximized', 3: 'minimized', 4: 'hidden' };
-const CODES = { normal: 1, maximized: 2, minimized: 3 };
+const CODES = { normal: 1, maximized: 2, minimized: 3, hidden: 4 };
 const SEEK_STEP = 5000;
 const controlSubs = new Map<number, ControlSub>();
 
@@ -280,7 +280,13 @@ function setState(code: number): Promise<void> {
 const Window = {
   minimize: () => setState(CODES.minimized),
   toggleMaximize: () => setState(state === 'maximized' ? CODES.normal : CODES.maximized),
-  close: () => windowClient()?.closeWindow({}),
+  close: async () => {
+    let minimize = false;
+    try {
+      minimize = !!(await host.Platform?.SettingsAPI?.startupBehaviour?.closeToTray?.getValue?.());
+    } catch {}
+    return minimize ? setState(CODES.hidden) : windowClient()?.closeWindow({});
+  },
 };
 
 function button(kind: keyof typeof GLYPHS, text: string, onClick: () => void): HTMLButtonElement {

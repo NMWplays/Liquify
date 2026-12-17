@@ -41,6 +41,7 @@ const PLAIN_KEYS = [
   'liquify-transparent-player', 'liquify-compact-player',
   'liquify-lyrics-mode',
   'liquify-glass-enabled',
+  'liquify-full-glass',
 ];
 
 export const CONFIG_KEYS: string[] = [
