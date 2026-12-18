@@ -2787,3 +2787,7 @@ div:has(> .e-101111-menu) {
 .FQ_9YxtAoSj2bEBm0_jK {
   background-color: transparent !important;
 }
+
+.vVF0gCDG9l8RCOK3_2kw::after {
+  box-shadow: none;
+}
